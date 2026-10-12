@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.DS_Store
+
+# cached tier artifacts / recorded run output (see docs/HYDROSIM_PLAN.md cache tiers)
+*.npz
+/runs/

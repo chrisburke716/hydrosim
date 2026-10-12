@@ -1,0 +1,22 @@
+[project]
+name = "hydrosim"
+version = "0.1.0"
+description = "Procedural terrain + physically motivated river/lake simulation (personal, local-only)"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pyvista",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hydrosim"]
