@@ -14,5 +14,9 @@ written up and signed off before any code for that step is written.
 Claude Code plan-file cache) so planning context survives across sessions.
 
 **Branching: one local branch per build step, no PRs.** This is solo and local-only, so there's
-no reviewer for a PR to serve. Branch off `main` for each build step, merge locally with
-`git merge` once that step's acceptance checks pass, no pushing to a remote by default.
+no reviewer for a PR to serve. Branch off `main` for each build step, no pushing to a remote by
+default.
+
+**Never merge into `main` without explicit permission.** Commit freely while working on a build
+step's branch. Once that step's acceptance checks pass, stop and let the user review before any
+`git merge` into `main` — do not merge on your own judgment, even if the checks pass.
