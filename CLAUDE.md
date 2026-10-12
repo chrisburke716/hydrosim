@@ -20,3 +20,9 @@ default.
 **Never merge into `main` without explicit permission.** Commit freely while working on a build
 step's branch. Once that step's acceptance checks pass, stop and let the user review before any
 `git merge` into `main` — do not merge on your own judgment, even if the checks pass.
+
+**Docstrings + targeted comments, not silence.** Every public function/class gets a docstring
+covering its functionality and contract (units, invariants, what's guaranteed vs. not). Add an
+inline comment wherever a future maintainer needs context to change the code safely — a non-
+obvious formula, why one approach was chosen over another, an assumption that would silently
+break. Skip comments that just restate the code.
