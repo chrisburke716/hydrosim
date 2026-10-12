@@ -1,0 +1,18 @@
+# hydrosim
+
+Personal, local-only procedural terrain + river/lake simulation. Architecture and numerics are
+already settled — see `docs/HYDROSIM_PLAN.md` (read first) and `docs/HYDROSIM_DECISIONS.md`.
+Ask before deviating from a decision in either doc; if an implementation finding contradicts
+one, surface it rather than silently adapting.
+
+## Working practices
+
+**Plan before coding.** Each build step (`HYDROSIM_PLAN.md` §6) gets its own module-level plan,
+written up and signed off before any code for that step is written.
+
+**Plan docs live in the repo.** Save implementation plans to `.claude/notes/` (not just the
+Claude Code plan-file cache) so planning context survives across sessions.
+
+**Branching: one local branch per build step, no PRs.** This is solo and local-only, so there's
+no reviewer for a PR to serve. Branch off `main` for each build step, merge locally with
+`git merge` once that step's acceptance checks pass, no pushing to a remote by default.
