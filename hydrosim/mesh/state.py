@@ -18,6 +18,17 @@ _POISSON_K = 30
 
 @dataclass(frozen=True)
 class MeshState:
+    """The single Tier A artifact (docs/HYDROSIM_PLAN.md #3) — everything downstream
+    (terrain, hydro, viz) consumes this rather than touching mesh/* directly.
+
+    points: all vertices, ring first — points[:n_ring] are the pinned ring vertices.
+    delaunay: reconstructed from `points` on every build_mesh call (cheap), not
+        cached directly, since it isn't a plain ndarray (see cache.load_or_build).
+    csr_pattern, w, A: see mesh.geometry.build_csr/edge_weights/cell_areas.
+    interior_mask: True where A is defined (bounded Voronoi cell) — use this rather
+        than checking A for NaN inline.
+    """
+
     points: np.ndarray
     n_ring: int
     delaunay: Delaunay
@@ -28,6 +39,14 @@ class MeshState:
 
 
 def build_mesh(config: MeshConfig) -> MeshState:
+    """Build (or load from cache) the Tier A mesh for `config`.
+
+    Orchestrates ring -> Bridson -> Lloyd -> Delaunay -> geometry, with the whole
+    result cached to `_CACHE_DIR` keyed on every MeshConfig field (any change
+    invalidates and rebuilds). Lloyd's displacement log is intentionally not
+    returned/cached here — it's a one-off diagnostic, surfaced separately by
+    scripts/mesh_quality_report.py calling the mesh.* functions directly.
+    """
     key = cache.tier_key(
         mesh_seed=config.mesh_seed,
         r=config.r,

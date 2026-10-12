@@ -3,6 +3,13 @@ from scipy.spatial import Voronoi
 
 
 def _polygon_centroid(vertices: np.ndarray) -> np.ndarray:
+    """Area centroid of a convex polygon (the shoelace-weighted centroid, not the
+    plain vertex average — the two differ for irregular cells).
+
+    `vertices` need not already be in cyclic order: scipy's Voronoi region vertex
+    order is not documented/guaranteed, so this sorts by angle around the vertex
+    mean first. That's safe here specifically because Voronoi cells are convex.
+    """
     center = vertices.mean(axis=0)
     angles = np.arctan2(vertices[:, 1] - center[1], vertices[:, 0] - center[0])
     vertices = vertices[np.argsort(angles)]
@@ -22,6 +29,18 @@ def lloyd_relax(
     max_iter: int,
     tol: float,
 ) -> tuple[np.ndarray, list[float]]:
+    """Lloyd relaxation: iteratively move each interior point to its Voronoi cell's
+    centroid. Points[:n_ring] (the ring) are never moved — they stay fixed as the
+    boundary that keeps every interior cell's Voronoi region bounded.
+
+    `tol` is an absolute displacement (same units as `points`), not a fraction of
+    r — callers (e.g. mesh.state.build_mesh) are responsible for scaling
+    MeshConfig.lloyd_tol by r before calling this.
+
+    Stops early once the mean per-iteration displacement drops below `tol`, else
+    runs the full `max_iter`. Returns the relaxed points and the per-iteration mean
+    displacement (for convergence diagnostics, e.g. scripts/mesh_quality_report.py).
+    """
     points = points.copy()
     displacement_log: list[float] = []
 
@@ -33,6 +52,9 @@ def lloyd_relax(
         for i in range(n_ring, len(points)):
             region = vor.regions[vor.point_region[i]]
             if not region or -1 in region:
+                # Unbounded region (no enclosing ring on this side) — shouldn't
+                # happen for interior points given the ring encloses them, but skip
+                # rather than crash if it ever does near-degenerately occur.
                 continue
             centroid = _polygon_centroid(vor.vertices[region])
             displacements.append(float(np.hypot(*(centroid - points[i]))))

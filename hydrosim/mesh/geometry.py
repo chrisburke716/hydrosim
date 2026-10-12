@@ -3,6 +3,11 @@ from scipy.spatial import Delaunay, Voronoi
 
 
 def build_csr(tri: Delaunay) -> tuple[np.ndarray, np.ndarray]:
+    """Vertex-adjacency sparsity pattern (CSR indptr/indices) from the Delaunay
+    triangulation's edges. Built once from topology alone (no coordinates needed);
+    edge_weights and cell_areas below, plus the Tier D solver later, all reuse this
+    same pattern so weights/fluxes stay aligned to it by construction.
+    """
     n = tri.points.shape[0]
     neighbors: list[set[int]] = [set() for _ in range(n)]
     for simplex in tri.simplices:
@@ -26,15 +31,29 @@ def edge_weights(
     tri: Delaunay,
     csr_pattern: tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray:
+    """Edge weight w_ij = (cot alpha + cot beta) / 2 for every edge in csr_pattern,
+    where alpha/beta are the angles opposite edge ij in its one or two adjacent
+    triangles (docs/HYDROSIM_DECISIONS.md #1 — this is algebraically the Voronoi
+    face length over Delaunay edge length, computed the cheaper way).
+
+    Returns a flat array parallel to csr_pattern's `indices` (one entry per directed
+    (i, j) pair) — w_ij == w_ji by construction, so this is symmetric despite being
+    stored once per direction. Boundary edges (only one adjacent triangle, e.g. the
+    ring's hull edges) naturally get just the single cot/2 term since there's no
+    second triangle to contribute to that edge's running sum below.
+    """
     indptr, indices = csr_pattern
     edge_cot_sum: dict[tuple[int, int], float] = {}
 
     for simplex in tri.simplices:
+        # (a, b, c) walks each edge (a, b) of the triangle with c as the opposite
+        # vertex, so angle k below is the angle opposite edge (i, j).
         for a, b, c in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
             i, j, k = int(simplex[a]), int(simplex[b]), int(simplex[c])
             v1 = points[i] - points[k]
             v2 = points[j] - points[k]
             cos_theta = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
+            # Floor near +-1 to avoid a 1/0 cot blow-up on a near-degenerate triangle.
             cos_theta = np.clip(cos_theta, -1.0 + 1e-12, 1.0 - 1e-12)
             sin_theta = np.sqrt(1.0 - cos_theta**2)
             cot = cos_theta / sin_theta
@@ -54,6 +73,20 @@ def edge_weights(
 
 
 def cell_areas(points: np.ndarray, tri: Delaunay) -> np.ndarray:
+    """Voronoi cell area A_i per vertex, via the shoelace formula.
+
+    Only defined for vertices with a bounded cell (points.shape[0] - ring-adjacent
+    hull vertices get an unbounded cell). Those entries are left as NaN — callers
+    must build an interior mask (e.g. ~np.isnan(result)) rather than assuming every
+    vertex has a valid area; summing interior areas will therefore fall short of the
+    full domain area by the width of this excluded hull collar
+    (docs/HYDROSIM_PLAN.md #6, item 1).
+
+    Does not re-sort region vertices into cyclic order before the shoelace sum —
+    empirically scipy's Voronoi already returns each region's vertices in cyclic
+    order, verified separately; unlike mesh.lloyd's centroid helper, which does sort
+    defensively, this trusts that.
+    """
     n = points.shape[0]
     vor = Voronoi(points)
     areas = np.full(n, np.nan)

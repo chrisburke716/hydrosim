@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+"""Tier A mesh quality report (docs/HYDROSIM_PLAN.md #6, item 1).
+
+Builds one mesh and prints/plots quality metrics for human review — unlike
+tests/test_mesh.py's acceptance checks, these have no single pass/fail threshold.
+Calls mesh.ring/poisson/lloyd/triangulate/geometry directly rather than going
+through mesh.state.build_mesh, since it needs the Lloyd displacement log, which
+build_mesh deliberately doesn't cache/return (see build_mesh's docstring), and
+since a one-off diagnostic run has no reason to populate the mesh cache.
+"""
 import argparse
 
 import matplotlib.pyplot as plt
@@ -14,6 +23,9 @@ from hydrosim.mesh.triangulate import delaunay
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tier A mesh quality report")
     parser.add_argument("--seed", type=int, default=0)
+    # Defaults sit inside the scale targets in docs/HYDROSIM_PLAN.md #5 (50 km domain,
+    # 200-500 m spacing); override with smaller values for a faster local check, since
+    # Lloyd relaxation re-solves a full Voronoi diagram every iteration.
     parser.add_argument("--r", type=float, default=300.0)
     parser.add_argument("--R", type=float, default=25_000.0)
     parser.add_argument("--lloyd-max-iter", type=int, default=200)
@@ -37,6 +49,9 @@ def main() -> None:
     n = len(points)
     valence = indptr[1:] - indptr[:-1]
 
+    # Min interior angle per triangle, in degrees, for a human-readable sliver check
+    # (distinct from mesh.geometry.edge_weights' cotangents, which need radians and
+    # the opposite-vertex angle rather than a triangle's own minimum).
     min_angles = []
     for simplex in tri.simplices:
         p0, p1, p2 = points[simplex]

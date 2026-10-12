@@ -13,6 +13,18 @@ def bridson_poisson_disk(
     rng: np.random.Generator,
     preplaced: np.ndarray,
 ) -> np.ndarray:
+    """Hand-rolled Bridson Poisson-disk sampling over the disc of radius R, with
+    minimum spacing r (docs/HYDROSIM_DECISIONS.md #1 — scipy's qmc.PoissonDisk can't
+    take pre-placed points, hence hand-rolled).
+
+    `preplaced` (the ring, see mesh.ring.ring_points) is seeded in as already-active
+    samples so the fill proceeds inward from the boundary. Returns an array with
+    `preplaced` as its first rows, in order, followed by the newly sampled interior
+    points — callers rely on that ordering to treat the first len(preplaced) rows as
+    the pinned ring.
+    """
+    # Cell size r/sqrt(2): the diagonal of a cell then equals r, so a cell can hold at
+    # most one accepted sample — that's what makes the grid lookup below exhaustive.
     cell_size = r / np.sqrt(2)
     origin = np.array([-R, -R])
 
@@ -28,6 +40,8 @@ def bridson_poisson_disk(
 
     def far_enough(p: np.ndarray) -> bool:
         gi, gj = _grid_index(p, cell_size, origin)
+        # Any sample within distance r must live in a cell at most
+        # ceil(r / cell_size) = ceil(sqrt(2)) = 2 cells away, hence the 5x5 block.
         for di in range(-2, 3):
             for dj in range(-2, 3):
                 neighbor = grid.get((gi + di, gj + dj))
@@ -45,6 +59,7 @@ def bridson_poisson_disk(
         parent = samples[active[active_pos]]
         found = False
         for _ in range(k):
+            # Candidates in the annulus [r, 2r] around parent, per Bridson's algorithm.
             radius = rng.uniform(r, 2 * r)
             angle = rng.uniform(0, 2 * np.pi)
             candidate = parent + radius * np.array([np.cos(angle), np.sin(angle)])
