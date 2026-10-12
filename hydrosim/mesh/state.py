@@ -1,0 +1,76 @@
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import Delaunay
+
+from hydrosim import cache
+from hydrosim.config import MeshConfig
+from hydrosim.mesh.geometry import build_csr, cell_areas, edge_weights
+from hydrosim.mesh.lloyd import lloyd_relax
+from hydrosim.mesh.poisson import bridson_poisson_disk
+from hydrosim.mesh.ring import ring_points
+from hydrosim.mesh.triangulate import delaunay as build_delaunay
+
+_CACHE_DIR = Path("cache")
+_POISSON_K = 30
+
+
+@dataclass(frozen=True)
+class MeshState:
+    points: np.ndarray
+    n_ring: int
+    delaunay: Delaunay
+    csr_pattern: tuple[np.ndarray, np.ndarray]
+    w: np.ndarray
+    A: np.ndarray
+    interior_mask: np.ndarray
+
+
+def build_mesh(config: MeshConfig) -> MeshState:
+    key = cache.tier_key(
+        mesh_seed=config.mesh_seed,
+        r=config.r,
+        R=config.R,
+        lloyd_max_iter=config.lloyd_max_iter,
+        lloyd_tol=config.lloyd_tol,
+    )
+
+    def builder() -> dict[str, np.ndarray]:
+        ring = ring_points(config.R, config.r)
+        n_ring = len(ring)
+        rng = np.random.default_rng(config.mesh_seed)
+        points = bridson_poisson_disk(config.R, config.r, _POISSON_K, rng, ring)
+        points, _ = lloyd_relax(
+            points, n_ring, config.lloyd_max_iter, config.lloyd_tol * config.r
+        )
+
+        tri = build_delaunay(points)
+        indptr, indices = build_csr(tri)
+        w = edge_weights(points, tri, (indptr, indices))
+        A = cell_areas(points, tri)
+        interior_mask = ~np.isnan(A)
+
+        return {
+            "points": points,
+            "n_ring": np.array([n_ring]),
+            "indptr": indptr,
+            "indices": indices,
+            "w": w,
+            "A": A,
+            "interior_mask": interior_mask,
+        }
+
+    data = cache.load_or_build(key, _CACHE_DIR, builder)
+    points = data["points"]
+    tri = build_delaunay(points)
+
+    return MeshState(
+        points=points,
+        n_ring=int(data["n_ring"][0]),
+        delaunay=tri,
+        csr_pattern=(data["indptr"], data["indices"]),
+        w=data["w"],
+        A=data["A"],
+        interior_mask=data["interior_mask"],
+    )

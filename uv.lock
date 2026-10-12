@@ -335,6 +335,7 @@ name = "hydrosim"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "matplotlib" },
     { name = "numpy" },
     { name = "pyvista" },
     { name = "scipy" },
@@ -347,6 +348,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "matplotlib" },
     { name = "numpy" },
     { name = "pyvista" },
     { name = "scipy" },
