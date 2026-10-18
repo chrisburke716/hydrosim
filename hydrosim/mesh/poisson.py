@@ -70,6 +70,10 @@ def bridson_poisson_disk(
                 found = True
                 break
         if not found:
-            active.pop(active_pos)
+            # Swap-with-last then pop: O(1) instead of list.pop(active_pos)'s O(n)
+            # shift. Active-list order doesn't affect sampling behavior, only which
+            # point gets picked next, which is already randomized above.
+            active[active_pos] = active[-1]
+            active.pop()
 
     return np.array(samples)
