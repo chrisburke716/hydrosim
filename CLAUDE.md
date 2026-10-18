@@ -41,3 +41,31 @@ break. Skip comments that just restate the code.
 **Mesh cache is CWD-relative.** `hydrosim/mesh/state.py`'s `build_mesh` writes to `./cache/`
 relative to the working directory, not the repo root — run commands from repo root (per
 `## Commands` above) or the cache will land somewhere unexpected.
+
+## Testing philosophy
+
+This is a personal project — it doesn't need bulletproof coverage — but the numerics mean a
+wrong-but-plausible formula can silently produce a result that still "looks fine." Three tiers,
+not a coverage target:
+
+1. **Acceptance tests (required, one set per build step).** `HYDROSIM_PLAN.md` §6 specifies the
+   physical/numerical invariant each build step must satisfy (mass conservation, well-
+   balancedness, operator annihilates constants, etc.). These define "this build step is done" —
+   write exactly these per step, no more, no fewer.
+
+2. **Closed-form unit tests for non-trivial math.** Heuristic: *if a plausible-but-wrong
+   implementation of this function would still pass the acceptance test, it needs its own test.*
+   (Found via `edge_weights`: the Laplacian row-sum check is trivially zero regardless of
+   whether the cotangent formula is right.) Use a small hand-built synthetic case (a handful of
+   points, angles/areas computable on paper) with an expected answer checked independently of
+   the formula under test — not a re-derivation of the same logic, which would just be circular.
+
+3. **Cheap contract/invariant tests on shared plumbing.** Spacing invariants, determinism given
+   a seed, cache round-tripping, CSR symmetry — not deep math, just "did a refactor silently
+   break an assumption other code relies on." Fast, no exotic fixtures.
+
+**What we don't do:** no coverage-percentage target; no testing glue/orchestration code whose
+correctness is already implied by its tested components; no fuzzing/property-based testing
+unless a specific bug class warrants it; no pass/fail tests for the diagnostic scripts (e.g.
+`mesh_quality_report.py` — those are for human judgment); don't retrofit tests for old code "for
+coverage's sake" — write the tier 2/3 tests alongside the function, same as tier 1.
