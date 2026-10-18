@@ -68,3 +68,9 @@ on confirmation, per that skill's own workflow.
 
 Summarize what's ready and ask for explicit permission to merge into `main`. Never merge without
 it, even if every check passed — also hard-enforced by this repo's `block-merge-to-main` hook.
+
+Include a call tree diagram of the new/changed code when this step introduced non-trivial new
+call structure (multiple new functions/modules with call relationships worth seeing at a
+glance) — skip it for a single-function fix or a docs-only change, where it wouldn't add
+anything over the diff itself. This is a review aid for the moment of asking for merge
+permission, not a persisted artifact — no need to save it to `.claude/notes/` unless asked.
