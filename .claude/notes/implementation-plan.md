@@ -33,7 +33,10 @@ it.
 | 9 | Accumulation diagnostic | `diagnostics/` (priority-flood + triangular solve) | compare vs discharge |
 
 Each step still gets its own module-level plan and sign-off before coding, per the working
-agreement — this table is just the map. Only Step 1 is detailed below.
+agreement — this table is just the map. Only Step 1 is detailed below; later steps get their
+own plan file:
+
+- Step 2 (analytic terrain): [`step-2-plan.md`](step-2-plan.md)
 
 ## Build Step 1: Tier A (mesh) — module-level plan
 
