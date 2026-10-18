@@ -17,6 +17,22 @@ uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (s
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
 
+## Build-step lifecycle
+
+1. **Plan** — Plan Mode, module-level plan written to `.claude/notes/`, sign-off before coding
+   starts.
+2. **Branch** — new branch off `main`.
+3. **Implement** — tracked tasks, docstrings/comments as you go, commit freely.
+4. **Test** — acceptance tests alongside the code (tier 1), plus tier 2/3 as the Testing
+   philosophy below calls for.
+5. **Close out** — run the `close-out-build-step` skill (or the equivalent manual sequence):
+   manual QA, QA write-up, independent code review, fix triage, revised QA write-up.
+6. **Merge** — only with explicit permission.
+
+Phases 1-2 and 6 are detailed in Working practices below; phase 5 is detailed in its own skill
+(`.claude/skills/close-out-build-step/`) rather than here, since it's a multi-step procedure, not
+a standing principle.
+
 ## Working practices
 
 **Plan before coding.** Each build step (`HYDROSIM_PLAN.md` §6) gets its own module-level plan,
@@ -31,7 +47,9 @@ default.
 
 **Never merge into `main` without explicit permission.** Commit freely while working on a build
 step's branch. Once that step's acceptance checks pass, stop and let the user review before any
-`git merge` into `main` — do not merge on your own judgment, even if the checks pass.
+`git merge` into `main` — do not merge on your own judgment, even if the checks pass. Also
+hard-enforced by a `PreToolUse` hook (`.claude/hooks/block-merge-to-main.sh`) that forces a real
+confirmation prompt for any `git merge` targeting `main` — don't try to route around it.
 
 **Docstrings + targeted comments, not silence.** Every public function/class gets a docstring
 covering its functionality and contract (units, invariants, what's guaranteed vs. not). Add an
@@ -48,16 +66,31 @@ a geometry-heavy build step — aggregate stats/histograms can look healthy whil
 spatially localized defect. Before asking for review: visually render the result (not just
 check diagnostic histograms), sweep the parameter range the relevant doc specifies rather than
 just one default scale, and spot-check a couple of other seeds for systematic bias. Keep this
-lightweight and ad hoc, not a fixed checklist to automate.
+lightweight and ad hoc, not a fixed checklist to automate. See the `close-out-build-step` skill
+for how this fits into the full sequence.
+
+**Independent code review before merge.** Run the built-in `/code-review` skill (not the
+PR-based plugin version — this project has no PR) as a fresh agent against the branch diff, not
+reasoned about in this session's own context, to avoid confirmation bias on code just written.
+Verify its load-bearing claims before acting on them — reproduce failure-mode claims, re-read
+cited code, check cited files/lines are accurate — and correct any wrong citations before
+presenting. Findings that are mechanical and don't change behavior for any valid input (crash
+guards, comment corrections, O(n)->O(1) swaps with identical semantics) get auto-applied without
+asking. Anything that changes behavior for valid inputs, touches a documented architectural
+rule, or is genuinely ambiguous in severity/scope stops for the user's decision (fix / accept as
+a deliberate trade-off / other) before being applied or dismissed. After applying any fixes,
+re-run the full test suite and re-run whichever manual QA steps the fix could plausibly affect
+(e.g. re-time after a performance fix).
 
 **QA results get written up in-repo, not as a PR.** One `.claude/notes/step-N-qa.md` per build
-step, written when requesting merge review: sweep/seed-sweep tables (plain markdown, no images
-needed), timing before/after any fixes, and a summary of any independent `/code-review` pass
-(what was fixed vs. accepted as a deliberate trade-off, and why). Include 2-3 representative
-screenshots under `.claude/notes/images/`, not every render produced during QA — a handful of
-small PNGs is negligible repo weight. Deliberately not GitHub PRs: the only real advantage a PR
-would add here is free image hosting, which doesn't justify the push/GitHub-account dependency
-this project has otherwise avoided, for content only the user will read.
+step: draft it right after manual QA (sweep/seed-sweep tables, timing — while fresh), then
+revise it after the independent code review lands, adding a summary of what was fixed vs.
+accepted as a deliberate trade-off and why, plus any numbers that changed from fixes (e.g.
+re-timed performance). Include 2-3 representative screenshots under `.claude/notes/images/`, not
+every render produced during QA — a handful of small PNGs is negligible repo weight. Deliberately
+not GitHub PRs: the only real advantage a PR would add here is free image hosting, which doesn't
+justify the push/GitHub-account dependency this project has otherwise avoided, for content only
+the user will read.
 
 ## Testing philosophy
 
