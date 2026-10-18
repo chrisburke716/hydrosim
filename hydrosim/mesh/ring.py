@@ -9,5 +9,7 @@ def ring_points(R: float, r: float) -> np.ndarray:
     first len(ring_points(...)) rows of the combined point set as the ring.
     """
     n = int(np.floor(2 * np.pi * R / r))
+    if n < 1:
+        raise ValueError(f"R={R} is too small relative to r={r} to place any ring points")
     theta = np.arange(n) * (2 * np.pi / n)
     return np.column_stack((R * np.cos(theta), R * np.sin(theta)))
