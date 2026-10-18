@@ -19,3 +19,30 @@ class MeshConfig:
     R: float
     lloyd_max_iter: int = 200
     lloyd_tol: float = 0.01
+
+
+@dataclass(frozen=True)
+class TerrainConfig:
+    """Tier B (terrain) parameters. Every field is part of the Tier B cache key in
+    hydrosim.terrain.state.build_terrain, together with the inherited Tier A key.
+
+    Fields are generator-agnostic Tier B parameters (docs/HYDROSIM_DECISIONS.md #6);
+    generator-specific knobs (noise wavelength, octaves, ...) get added alongside
+    when the generator that needs them lands (build step 8).
+
+    generator: key into hydrosim.terrain.generators.GENERATORS.
+    terrain_seed: RNG seed for the terrain stream, independent of mesh_seed.
+        Deterministic generators (e.g. "cone") ignore it.
+    relief: peak land height (m), reached at the domain centre by "cone".
+    ring_depth: depth (m) of the ocean floor beyond envelope_outer; the ring bed sits
+        at z = -ring_depth. Must be positive so the ring is wet (DECISIONS #4).
+    envelope_inner, envelope_outer: radial fractions of R over which the island
+        envelope tapers from land (1) to ocean floor (0). 0 < inner < outer <= 1.
+    """
+
+    generator: str = "cone"
+    terrain_seed: int = 0
+    relief: float = 1000.0
+    ring_depth: float = 150.0
+    envelope_inner: float = 0.6
+    envelope_outer: float = 0.95
