@@ -53,7 +53,11 @@ def edge_weights(
             v1 = points[i] - points[k]
             v2 = points[j] - points[k]
             cos_theta = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
-            # Floor near +-1 to avoid a 1/0 cot blow-up on a near-degenerate triangle.
+            # Clips magnitude near +-1 to avoid a 1/0 cot blow-up as the angle nears
+            # 0 or pi (sin_theta -> 0). Does NOT sanitize a NaN cos_theta (e.g. from
+            # two coincident vertices producing a zero-length edge vector) -- clip
+            # passes NaN through unchanged. Shouldn't occur given Poisson-disk
+            # sampling's minimum-spacing guarantee, but is not actually guarded here.
             cos_theta = np.clip(cos_theta, -1.0 + 1e-12, 1.0 - 1e-12)
             sin_theta = np.sqrt(1.0 - cos_theta**2)
             cot = cos_theta / sin_theta
