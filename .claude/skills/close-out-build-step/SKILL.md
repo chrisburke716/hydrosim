@@ -68,6 +68,8 @@ on confirmation, per that skill's own workflow.
 
 Summarize what's ready and ask for explicit permission to merge into `main`. Never merge without
 it, even if every check passed — also hard-enforced by this repo's `block-merge-to-main` hook.
+After merging, push `main` to `origin` so GitHub stays current (feature branches stay
+local-only — see "Branching" in CLAUDE.md).
 
 Include a call tree diagram of the new/changed code when this step introduced non-trivial new
 call structure (multiple new functions/modules with call relationships worth seeing at a

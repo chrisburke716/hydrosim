@@ -42,9 +42,10 @@ written up and signed off before any code for that step is written.
 **Plan docs live in the repo.** Save implementation plans to `.claude/notes/` (not just the
 Claude Code plan-file cache) so planning context survives across sessions.
 
-**Branching: one local branch per build step, no PRs.** This is solo and local-only, so there's
-no reviewer for a PR to serve. Branch off `main` for each build step, no pushing to a remote by
-default.
+**Branching: one local branch per build step, no PRs.** There's no reviewer for a PR to serve.
+Branch off `main` for each build step, push `main` to `origin` (github.com/chrisburke716/hydrosim,
+private) after each merge so the project is tracked on GitHub — but feature branches stay
+local-only, not pushed, since there's still no PR workflow.
 
 **Never merge into `main` without explicit permission.** Commit freely while working on a build
 step's branch. Once that step's acceptance checks pass, stop and let the user review before any
