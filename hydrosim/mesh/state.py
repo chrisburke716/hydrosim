@@ -67,7 +67,7 @@ def build_mesh(config: MeshConfig) -> MeshState:
         tri = build_delaunay(points)
         indptr, indices = build_csr(tri)
         w = edge_weights(points, tri, (indptr, indices))
-        A = cell_areas(points, tri)
+        A = cell_areas(points)
         interior_mask = ~np.isnan(A)
 
         return {

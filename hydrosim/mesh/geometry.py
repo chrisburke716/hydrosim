@@ -72,7 +72,7 @@ def edge_weights(
     return w
 
 
-def cell_areas(points: np.ndarray, tri: Delaunay) -> np.ndarray:
+def cell_areas(points: np.ndarray) -> np.ndarray:
     """Voronoi cell area A_i per vertex, via the shoelace formula.
 
     Only defined for vertices with a bounded cell (points.shape[0] - ring-adjacent

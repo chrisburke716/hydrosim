@@ -43,7 +43,7 @@ def main() -> None:
 
     tri = delaunay(points)
     indptr, indices = build_csr(tri)
-    A = cell_areas(points, tri)
+    A = cell_areas(points)
     interior_mask = ~np.isnan(A)
 
     n = len(points)
