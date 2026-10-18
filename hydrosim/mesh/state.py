@@ -38,14 +38,61 @@ class MeshState:
     interior_mask: np.ndarray
 
 
+@dataclass
+class MeshPipelineResult:
+    """Everything run_mesh_pipeline produces, including the Lloyd displacement log
+    that MeshState deliberately omits (see build_mesh's docstring)."""
+
+    points: np.ndarray
+    n_ring: int
+    delaunay: Delaunay
+    csr_pattern: tuple[np.ndarray, np.ndarray]
+    w: np.ndarray
+    A: np.ndarray
+    interior_mask: np.ndarray
+    lloyd_displacement_log: list[float]
+
+
+def run_mesh_pipeline(config: MeshConfig) -> MeshPipelineResult:
+    """Runs ring -> Bridson -> Lloyd -> Delaunay -> geometry once, uncached.
+
+    The single source of truth for the Tier A pipeline and its non-MeshConfig
+    tuning knob (_POISSON_K) — build_mesh below wraps this with caching, and the
+    QA scripts (mesh_quality_report.py, mesh_render.py) call it directly, so the
+    pipeline and its defaults only exist in one place.
+    """
+    ring = ring_points(config.R, config.r)
+    n_ring = len(ring)
+    rng = np.random.default_rng(config.mesh_seed)
+    points = bridson_poisson_disk(config.R, config.r, _POISSON_K, rng, ring)
+    points, displacement_log = lloyd_relax(
+        points, n_ring, config.lloyd_max_iter, config.lloyd_tol * config.r
+    )
+
+    tri = build_delaunay(points)
+    indptr, indices = build_csr(tri)
+    w = edge_weights(points, tri, (indptr, indices))
+    A = cell_areas(points)
+    interior_mask = ~np.isnan(A)
+
+    return MeshPipelineResult(
+        points=points,
+        n_ring=n_ring,
+        delaunay=tri,
+        csr_pattern=(indptr, indices),
+        w=w,
+        A=A,
+        interior_mask=interior_mask,
+        lloyd_displacement_log=displacement_log,
+    )
+
+
 def build_mesh(config: MeshConfig) -> MeshState:
     """Build (or load from cache) the Tier A mesh for `config`.
 
-    Orchestrates ring -> Bridson -> Lloyd -> Delaunay -> geometry, with the whole
-    result cached to `_CACHE_DIR` keyed on every MeshConfig field (any change
-    invalidates and rebuilds). Lloyd's displacement log is intentionally not
-    returned/cached here — it's a one-off diagnostic, surfaced separately by
-    scripts/mesh_quality_report.py calling the mesh.* functions directly.
+    Cached to `_CACHE_DIR` keyed on every MeshConfig field plus `_POISSON_K` (any
+    change to either invalidates and rebuilds). Lloyd's displacement log is
+    intentionally not cached/returned here — see run_mesh_pipeline for that.
     """
     key = cache.tier_key(
         mesh_seed=config.mesh_seed,
@@ -53,36 +100,30 @@ def build_mesh(config: MeshConfig) -> MeshState:
         R=config.R,
         lloyd_max_iter=config.lloyd_max_iter,
         lloyd_tol=config.lloyd_tol,
+        poisson_k=_POISSON_K,
     )
 
+    cached_result: MeshPipelineResult | None = None
+
     def builder() -> dict[str, np.ndarray]:
-        ring = ring_points(config.R, config.r)
-        n_ring = len(ring)
-        rng = np.random.default_rng(config.mesh_seed)
-        points = bridson_poisson_disk(config.R, config.r, _POISSON_K, rng, ring)
-        points, _ = lloyd_relax(
-            points, n_ring, config.lloyd_max_iter, config.lloyd_tol * config.r
-        )
-
-        tri = build_delaunay(points)
-        indptr, indices = build_csr(tri)
-        w = edge_weights(points, tri, (indptr, indices))
-        A = cell_areas(points)
-        interior_mask = ~np.isnan(A)
-
+        nonlocal cached_result
+        cached_result = run_mesh_pipeline(config)
         return {
-            "points": points,
-            "n_ring": np.array([n_ring]),
-            "indptr": indptr,
-            "indices": indices,
-            "w": w,
-            "A": A,
-            "interior_mask": interior_mask,
+            "points": cached_result.points,
+            "n_ring": np.array([cached_result.n_ring]),
+            "indptr": cached_result.csr_pattern[0],
+            "indices": cached_result.csr_pattern[1],
+            "w": cached_result.w,
+            "A": cached_result.A,
+            "interior_mask": cached_result.interior_mask,
         }
 
     data = cache.load_or_build(key, _CACHE_DIR, builder)
     points = data["points"]
-    tri = build_delaunay(points)
+    # Reuse the triangulation built above on a cache miss; only re-triangulate here
+    # when load_or_build actually hit the cache (Delaunay isn't itself cacheable,
+    # since it's not a plain ndarray -- see cache.load_or_build).
+    tri = cached_result.delaunay if cached_result is not None else build_delaunay(points)
 
     return MeshState(
         points=points,

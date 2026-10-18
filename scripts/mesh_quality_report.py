@@ -3,21 +3,21 @@
 
 Builds one mesh and prints/plots quality metrics for human review — unlike
 tests/test_mesh.py's acceptance checks, these have no single pass/fail threshold.
-Calls mesh.ring/poisson/lloyd/triangulate/geometry directly rather than going
-through mesh.state.build_mesh, since it needs the Lloyd displacement log, which
-build_mesh deliberately doesn't cache/return (see build_mesh's docstring), and
-since a one-off diagnostic run has no reason to populate the mesh cache.
+Calls mesh.state.run_mesh_pipeline (uncached) rather than build_mesh, since it needs
+the Lloyd displacement log, which build_mesh deliberately doesn't return (see
+build_mesh's docstring), and since a one-off diagnostic run has no reason to
+populate the mesh cache.
 """
 import argparse
+import dataclasses
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydrosim.mesh.geometry import build_csr, cell_areas
-from hydrosim.mesh.lloyd import lloyd_relax
-from hydrosim.mesh.poisson import bridson_poisson_disk
-from hydrosim.mesh.ring import ring_points
-from hydrosim.mesh.triangulate import delaunay
+from hydrosim.config import MeshConfig
+from hydrosim.mesh.state import run_mesh_pipeline
+
+_lloyd_defaults = {f.name: f.default for f in dataclasses.fields(MeshConfig)}
 
 
 def main() -> None:
@@ -28,23 +28,25 @@ def main() -> None:
     # Lloyd relaxation re-solves a full Voronoi diagram every iteration.
     parser.add_argument("--r", type=float, default=300.0)
     parser.add_argument("--R", type=float, default=25_000.0)
-    parser.add_argument("--lloyd-max-iter", type=int, default=200)
-    parser.add_argument("--lloyd-tol", type=float, default=0.01)
+    parser.add_argument(
+        "--lloyd-max-iter", type=int, default=_lloyd_defaults["lloyd_max_iter"]
+    )
+    parser.add_argument("--lloyd-tol", type=float, default=_lloyd_defaults["lloyd_tol"])
     parser.add_argument("--output", type=str, default="mesh_quality_report.png")
     args = parser.parse_args()
 
-    ring = ring_points(args.R, args.r)
-    n_ring = len(ring)
-    rng = np.random.default_rng(args.seed)
-    points = bridson_poisson_disk(args.R, args.r, 30, rng, ring)
-    points, displacement_log = lloyd_relax(
-        points, n_ring, args.lloyd_max_iter, args.lloyd_tol * args.r
+    config = MeshConfig(
+        mesh_seed=args.seed,
+        r=args.r,
+        R=args.R,
+        lloyd_max_iter=args.lloyd_max_iter,
+        lloyd_tol=args.lloyd_tol,
     )
-
-    tri = delaunay(points)
-    indptr, indices = build_csr(tri)
-    A = cell_areas(points)
-    interior_mask = ~np.isnan(A)
+    result = run_mesh_pipeline(config)
+    points, n_ring, tri = result.points, result.n_ring, result.delaunay
+    indptr, indices = result.csr_pattern
+    A, interior_mask = result.A, result.interior_mask
+    displacement_log = result.lloyd_displacement_log
 
     n = len(points)
     valence = indptr[1:] - indptr[:-1]
