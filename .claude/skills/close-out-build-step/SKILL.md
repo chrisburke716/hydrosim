@@ -56,7 +56,15 @@ step 1 the fix could plausibly affect (e.g. re-time after a performance fix).
 Fill in the code-review summary from step 2's placeholder: what was fixed vs. accepted as a
 deliberate trade-off, and why. Update any numbers that changed post-fix (e.g. timing).
 
-## 6. Request merge
+## 6. Audit CLAUDE.md for currency
+
+Run the `claude-md-management:claude-md-improver` skill. A build step typically adds scripts,
+gotchas, or decisions worth capturing as working practices that weren't written down as they
+happened — do this last, after any code-review fixes, so the audit sees the step's final state
+rather than missing something a later fix introduced. Present the quality report and apply only
+on confirmation, per that skill's own workflow.
+
+## 7. Request merge
 
 Summarize what's ready and ask for explicit permission to merge into `main`. Never merge without
 it, even if every check passed — also hard-enforced by this repo's `block-merge-to-main` hook.

@@ -26,7 +26,8 @@ All commands assume the repo root as the working directory — see the cache got
 4. **Test** — acceptance tests alongside the code (tier 1), plus tier 2/3 as the Testing
    philosophy below calls for.
 5. **Close out** — run the `close-out-build-step` skill (or the equivalent manual sequence):
-   manual QA, QA write-up, independent code review, fix triage, revised QA write-up.
+   manual QA, QA write-up, independent code review, fix triage, revised QA write-up, CLAUDE.md
+   currency audit.
 6. **Merge** — only with explicit permission.
 
 Phases 1-2 and 6 are detailed in Working practices below; phase 5 is detailed in its own skill
