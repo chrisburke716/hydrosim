@@ -14,8 +14,11 @@ def delaunay(points: np.ndarray) -> Delaunay:
 def to_pyvista(points: np.ndarray, tri: Delaunay) -> pv.PolyData:
     """Wrap the triangulation as pyvista.PolyData for rendering.
 
-    This module and viz/ are the only two places allowed to import pyvista — the
-    solver (hydro/) must stay headless/numpy-only (docs/HYDROSIM_PLAN.md #3/#4).
+    This module and viz/ are the only two places allowed to import pyvista for the
+    simulation itself — the solver (hydro/) must stay headless/numpy-only
+    (docs/HYDROSIM_PLAN.md #3/#4). One-off QA scripts under scripts/ (e.g.
+    mesh_render.py) are an accepted exception: they're diagnostic tools outside the
+    simulation/viz path, not simulation code.
     """
     points_3d = np.column_stack((points, np.zeros(len(points))))
     n_tri = len(tri.simplices)

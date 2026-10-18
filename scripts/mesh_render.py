@@ -4,16 +4,22 @@ viz/, a later build step). Renders the Delaunay triangulation as a wireframe wit
 ring vertices colored distinctly, so spatially localized mesh defects (a cluster of
 skinny triangles, a coverage gap, a lopsided ring) are visible at a glance — the kind
 of thing the aggregate histograms in mesh_quality_report.py can't show.
+
+Imports pyvista directly, as an accepted exception to the triangulate.py/viz/-only
+rule (see triangulate.py's to_pyvista docstring) — this is a diagnostic script
+outside the simulation/viz path, not simulation code.
 """
 import argparse
+import dataclasses
 
 import numpy as np
 import pyvista as pv
 
-from hydrosim.mesh.lloyd import lloyd_relax
-from hydrosim.mesh.poisson import bridson_poisson_disk
-from hydrosim.mesh.ring import ring_points
-from hydrosim.mesh.triangulate import delaunay, to_pyvista
+from hydrosim.config import MeshConfig
+from hydrosim.mesh.state import run_mesh_pipeline
+from hydrosim.mesh.triangulate import to_pyvista
+
+_lloyd_defaults = {f.name: f.default for f in dataclasses.fields(MeshConfig)}
 
 
 def main() -> None:
@@ -21,8 +27,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--r", type=float, default=300.0)
     parser.add_argument("--R", type=float, default=25_000.0)
-    parser.add_argument("--lloyd-max-iter", type=int, default=200)
-    parser.add_argument("--lloyd-tol", type=float, default=0.01)
+    parser.add_argument(
+        "--lloyd-max-iter", type=int, default=_lloyd_defaults["lloyd_max_iter"]
+    )
+    parser.add_argument("--lloyd-tol", type=float, default=_lloyd_defaults["lloyd_tol"])
     parser.add_argument(
         "--output",
         type=str,
@@ -31,13 +39,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    ring = ring_points(args.R, args.r)
-    n_ring = len(ring)
-    rng = np.random.default_rng(args.seed)
-    points = bridson_poisson_disk(args.R, args.r, 30, rng, ring)
-    points, _ = lloyd_relax(points, n_ring, args.lloyd_max_iter, args.lloyd_tol * args.r)
-
-    tri = delaunay(points)
+    config = MeshConfig(
+        mesh_seed=args.seed,
+        r=args.r,
+        R=args.R,
+        lloyd_max_iter=args.lloyd_max_iter,
+        lloyd_tol=args.lloyd_tol,
+    )
+    result = run_mesh_pipeline(config)
+    points, n_ring, tri = result.points, result.n_ring, result.delaunay
     mesh = to_pyvista(points, tri)
 
     is_ring = np.zeros(len(points), dtype=np.uint8)
