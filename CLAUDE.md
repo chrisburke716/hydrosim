@@ -13,6 +13,7 @@ uv sync                                    # install/update dependencies
 uv run pytest                              # run the test suite
 uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --help for args)
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
+uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -59,9 +60,20 @@ inline comment wherever a future maintainer needs context to change the code saf
 obvious formula, why one approach was chosen over another, an assumption that would silently
 break. Skip comments that just restate the code.
 
-**Mesh cache is CWD-relative.** `hydrosim/mesh/state.py`'s `build_mesh` writes to `./cache/`
-relative to the working directory, not the repo root — run commands from repo root (per
-`## Commands` above) or the cache will land somewhere unexpected.
+**Tier caches are CWD-relative.** `build_mesh` writes to `./cache/` and `build_terrain` to
+`./cache/terrain/`, relative to the working directory, not the repo root — run commands from
+repo root (per `## Commands` above) or the cache will land somewhere unexpected. Tests that
+must not touch the repo cache need to chdir *before* building, including in module-scoped
+fixtures (which run before function-scoped ones).
+
+**Cache keys see config, not code.** A tier's key hashes its config fields plus explicit
+constants (`_POISSON_K` in `mesh/state.py`, `_TERRAIN_CODE_VERSION` in `terrain/state.py`).
+When changing code that alters a tier's output for an unchanged config, bump/include the
+relevant constant, or stale cached arrays get served silently.
+
+**QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
+simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
+`triangulate.py`'s `to_pyvista` docstring). Simulation code still must not.
 
 **Manual QA before requesting merge review.** Automated tests aren't sufficient on their own for
 a geometry-heavy build step — aggregate stats/histograms can look healthy while hiding a
