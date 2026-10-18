@@ -9,7 +9,7 @@ from collections.abc import Callable
 import numpy as np
 
 from hydrosim.config import TerrainConfig
-from hydrosim.terrain.envelope import apply_envelope
+from hydrosim.terrain.envelope import apply_envelope, radial_fraction
 
 Generator = Callable[
     [np.ndarray, np.ndarray, float, TerrainConfig, np.random.Generator], np.ndarray
@@ -27,7 +27,7 @@ def cone(
     island envelope. Peak z = relief at the centre, z = -ring_depth for
     rho >= envelope_outer, monotone non-increasing in rho (no pits). Ignores `rng`.
     """
-    rho = np.hypot(x, y) / R
+    rho = radial_fraction(x, y, R)
     return apply_envelope(
         1.0 - rho,
         rho,

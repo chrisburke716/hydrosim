@@ -46,3 +46,15 @@ class TerrainConfig:
     ring_depth: float = 150.0
     envelope_inner: float = 0.6
     envelope_outer: float = 0.95
+
+    def __post_init__(self) -> None:
+        # Enforced here rather than left to the generator: a dry ring (ring_depth <= 0)
+        # or an envelope extending past the ring (outer > 1) would build without error
+        # but silently break Tier C's wet-ring / flat-collar assumptions.
+        if self.ring_depth <= 0.0:
+            raise ValueError(f"ring_depth must be > 0, got {self.ring_depth}")
+        if not 0.0 < self.envelope_inner < self.envelope_outer <= 1.0:
+            raise ValueError(
+                "need 0 < envelope_inner < envelope_outer <= 1, got "
+                f"{self.envelope_inner}, {self.envelope_outer}"
+            )

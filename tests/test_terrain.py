@@ -126,6 +126,20 @@ def test_build_terrain_cache_round_trip(mesh, monkeypatch: pytest.MonkeyPatch):
     assert second.key == first.key
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"ring_depth": 0.0},
+        {"ring_depth": -10.0},
+        {"envelope_outer": 1.2},
+        {"envelope_inner": 0.95, "envelope_outer": 0.6},
+    ],
+)
+def test_terrain_config_rejects_invalid(kwargs):
+    with pytest.raises(ValueError):
+        TerrainConfig(**kwargs)
+
+
 def test_unknown_generator_raises(mesh):
     with pytest.raises(ValueError, match="unknown terrain generator"):
         get_generator("nope")

@@ -3,6 +3,11 @@ that wants a land mass fading to a flat, wet ocean floor at the ring."""
 import numpy as np
 
 
+def radial_fraction(x: np.ndarray, y: np.ndarray, R: float) -> np.ndarray:
+    """rho = sqrt(x^2 + y^2) / R: 0 at the domain centre, 1 on the ring."""
+    return np.hypot(x, y) / R
+
+
 def smoothstep_down(rho: np.ndarray, inner: float, outer: float) -> np.ndarray:
     """Cubic smoothstep falling from 1 (rho <= inner) to 0 (rho >= outer).
 

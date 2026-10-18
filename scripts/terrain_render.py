@@ -26,9 +26,8 @@ import pyvista as pv
 from hydrosim.config import MeshConfig, TerrainConfig
 from hydrosim.mesh.state import build_mesh
 from hydrosim.mesh.triangulate import to_pyvista
+from hydrosim.terrain.envelope import radial_fraction
 from hydrosim.terrain.state import build_terrain
-
-_terrain_defaults = {f.name: f.default for f in dataclasses.fields(TerrainConfig)}
 
 
 def save_profile(rho: np.ndarray, z: np.ndarray, n_ring: int, path: str) -> None:
@@ -47,36 +46,33 @@ def save_profile(rho: np.ndarray, z: np.ndarray, n_ring: int, path: str) -> None
 
 
 def split_cmap(zmin: float, zmax: float, n: int = 256) -> ListedColormap:
-    """Blues below 0, warm colors above, with the break exactly at z = 0 for clim
-    [zmin, zmax]. Unlike a symmetric diverging clim, this keeps a shallow ocean
+    """Blues below 0, warm colors above, with the break at z = 0 (to the nearest of
+    the n color steps) for clim [zmin, zmax]. Unlike a symmetric diverging clim, this keeps a shallow ocean
     (-150 m vs +1000 m relief) visibly blue instead of washing it out to near-white."""
     if zmin >= 0.0 or zmax <= 0.0:
         return ListedColormap(plt.get_cmap("viridis")(np.linspace(0, 1, n)))
-    n_neg = max(1, round(n * -zmin / (zmax - zmin)))
+    # Clamp so both bands keep at least one color even for extreme asymmetry.
+    n_neg = min(n - 1, max(1, round(n * -zmin / (zmax - zmin))))
     neg = plt.get_cmap("Blues_r")(np.linspace(0.15, 0.75, n_neg))
     pos = plt.get_cmap("YlOrBr")(np.linspace(0.15, 0.95, n - n_neg))
     return ListedColormap(np.vstack([neg, pos]))
 
 
 def main() -> None:
+    """Parse args, build (or load cached) mesh + terrain, render and/or profile."""
     parser = argparse.ArgumentParser(description="Tier B terrain visual QA render")
     parser.add_argument("--seed", type=int, default=0, help="mesh seed")
     parser.add_argument("--r", type=float, default=300.0)
     parser.add_argument("--R", type=float, default=25_000.0)
-    parser.add_argument("--generator", type=str, default=_terrain_defaults["generator"])
-    parser.add_argument(
-        "--terrain-seed", type=int, default=_terrain_defaults["terrain_seed"]
-    )
-    parser.add_argument("--relief", type=float, default=_terrain_defaults["relief"])
-    parser.add_argument(
-        "--ring-depth", type=float, default=_terrain_defaults["ring_depth"]
-    )
-    parser.add_argument(
-        "--envelope-inner", type=float, default=_terrain_defaults["envelope_inner"]
-    )
-    parser.add_argument(
-        "--envelope-outer", type=float, default=_terrain_defaults["envelope_outer"]
-    )
+    # One flag per TerrainConfig field (e.g. ring_depth -> --ring-depth), generated
+    # so fields added in later build steps can't silently be left at their defaults.
+    terrain_fields = dataclasses.fields(TerrainConfig)
+    for field in terrain_fields:
+        parser.add_argument(
+            "--" + field.name.replace("_", "-"),
+            type=type(field.default),
+            default=field.default,
+        )
     parser.add_argument("--view", choices=["top", "oblique"], default="top")
     parser.add_argument(
         "--warp",
@@ -98,17 +94,12 @@ def main() -> None:
     mesh_state = build_mesh(MeshConfig(mesh_seed=args.seed, r=args.r, R=args.R))
     terrain = build_terrain(
         mesh_state,
-        TerrainConfig(
-            generator=args.generator,
-            terrain_seed=args.terrain_seed,
-            relief=args.relief,
-            ring_depth=args.ring_depth,
-            envelope_inner=args.envelope_inner,
-            envelope_outer=args.envelope_outer,
-        ),
+        TerrainConfig(**{f.name: getattr(args, f.name) for f in terrain_fields}),
     )
     z, n_ring = terrain.z, mesh_state.n_ring
-    rho = np.hypot(mesh_state.points[:, 0], mesh_state.points[:, 1]) / args.R
+    rho = radial_fraction(
+        mesh_state.points[:, 0], mesh_state.points[:, 1], mesh_state.config.R
+    )
     print(
         f"N={len(z)}  z range [{z.min():.1f}, {z.max():.1f}] m  "
         f"ring z [{z[:n_ring].min():.1f}, {z[:n_ring].max():.1f}] m"
