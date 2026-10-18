@@ -27,8 +27,13 @@ class MeshState:
     csr_pattern, w, A: see mesh.geometry.build_csr/edge_weights/cell_areas.
     interior_mask: True where A is defined (bounded Voronoi cell) — use this rather
         than checking A for NaN inline.
+    config: the MeshConfig this mesh was built from (downstream tiers need e.g. R).
+    key: this mesh's Tier A cache key (see mesh_key) — downstream tiers fold it into
+        their own keys so any Tier A change invalidates them automatically.
     """
 
+    config: MeshConfig
+    key: str
     points: np.ndarray
     n_ring: int
     delaunay: Delaunay
@@ -87,14 +92,10 @@ def run_mesh_pipeline(config: MeshConfig) -> MeshPipelineResult:
     )
 
 
-def build_mesh(config: MeshConfig) -> MeshState:
-    """Build (or load from cache) the Tier A mesh for `config`.
-
-    Cached to `_CACHE_DIR` keyed on every MeshConfig field plus `_POISSON_K` (any
-    change to either invalidates and rebuilds). Lloyd's displacement log is
-    intentionally not cached/returned here — see run_mesh_pipeline for that.
-    """
-    key = cache.tier_key(
+def mesh_key(config: MeshConfig) -> str:
+    """Tier A cache key: every MeshConfig field plus `_POISSON_K`. Downstream tier
+    keys must include this (via MeshState.key) so invalidation is inherited."""
+    return cache.tier_key(
         mesh_seed=config.mesh_seed,
         r=config.r,
         R=config.R,
@@ -102,6 +103,16 @@ def build_mesh(config: MeshConfig) -> MeshState:
         lloyd_tol=config.lloyd_tol,
         poisson_k=_POISSON_K,
     )
+
+
+def build_mesh(config: MeshConfig) -> MeshState:
+    """Build (or load from cache) the Tier A mesh for `config`.
+
+    Cached to `_CACHE_DIR` keyed on mesh_key(config) (any change to a MeshConfig
+    field or `_POISSON_K` invalidates and rebuilds). Lloyd's displacement log is
+    intentionally not cached/returned here — see run_mesh_pipeline for that.
+    """
+    key = mesh_key(config)
 
     cached_result: MeshPipelineResult | None = None
 
@@ -126,6 +137,8 @@ def build_mesh(config: MeshConfig) -> MeshState:
     tri = cached_result.delaunay if cached_result is not None else build_delaunay(points)
 
     return MeshState(
+        config=config,
+        key=key,
         points=points,
         n_ring=int(data["n_ring"][0]),
         delaunay=tri,
