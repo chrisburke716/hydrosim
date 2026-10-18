@@ -12,6 +12,7 @@ implementation plan/status before starting new work.
 uv sync                                    # install/update dependencies
 uv run pytest                              # run the test suite
 uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --help for args)
+uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -41,6 +42,13 @@ break. Skip comments that just restate the code.
 **Mesh cache is CWD-relative.** `hydrosim/mesh/state.py`'s `build_mesh` writes to `./cache/`
 relative to the working directory, not the repo root — run commands from repo root (per
 `## Commands` above) or the cache will land somewhere unexpected.
+
+**Manual QA before requesting merge review.** Automated tests aren't sufficient on their own for
+a geometry-heavy build step — aggregate stats/histograms can look healthy while hiding a
+spatially localized defect. Before asking for review: visually render the result (not just
+check diagnostic histograms), sweep the parameter range the relevant doc specifies rather than
+just one default scale, and spot-check a couple of other seeds for systematic bias. Keep this
+lightweight and ad hoc, not a fixed checklist to automate.
 
 ## Testing philosophy
 
