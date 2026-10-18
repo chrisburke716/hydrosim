@@ -86,8 +86,53 @@ there to exercise the plumbing, as the plan intended.
 
 ## Independent code review
 
-_Placeholder: filled in after the `/code-review` pass and triage._
+The built-in `/code-review` skill (effort high) was run in a fresh agent with no context from the
+implementation session, against `main...step-2-analytic-terrain`. It returned 10 findings, none
+of them in the terrain math. Before acting I reproduced the load-bearing claims:
+- The cached test mesh `b61ab5c105bc5231.npz` was really being read from the repo's `cache/`.
+- `tier_key(a=1000) != tier_key(a=1000.0)`.
+- `split_cmap(-150, 0.2)` came out entirely blue.
+
+**Fixed (mechanical; no change for valid inputs):**
+- `TerrainConfig` now enforces its documented contract (`ring_depth > 0`,
+  `0 < inner < outer <= 1`) in `__post_init__`, with a test. Before, `ring_depth=-10` built a
+  dry ring and `envelope_outer=1.2` broke the flat collar, both silently.
+- `split_cmap` clamps both colour bands, so an extremely lopsided z range can't produce an
+  all-blue map. Its docstring no longer claims the break is "exactly" at 0; it's at the nearest
+  colour step.
+- `terrain_render.py` now generates its `TerrainConfig` flags from the dataclass fields. Fields
+  added in Step 8 therefore can't silently stay at their defaults in renders. Flag names are
+  unchanged, and the default render is pixel-identical to the QA screenshot.
+- A shared `radial_fraction()` helper replaces the copies of the ρ computation in `cone` and the
+  render script. The tests keep their own independent computation on purpose.
+- Added the missing `main()` docstring.
+
+**Fixed (your decision):**
+- **Stale terrain cache after code changes.** The Tier B key couldn't see generator or envelope
+  code. `_TERRAIN_CODE_VERSION` is now folded into `terrain_key`, with a comment saying to bump
+  it, and a test checks that bumping it changes the key. This follows the `_POISSON_K`
+  precedent from Step 1.
+- **Test mesh read from the repo cache.** The module-scoped mesh fixture ran before the
+  function-scoped chdir. It now builds in its own temp directory. I verified this by moving the
+  repo's cached mesh aside: the terrain tests passed without recreating it. `test_mesh.py` is
+  unchanged.
+
+**Accepted as trade-offs:**
+- **`tier_key` treats int and float values differently** (`1000` vs `1000.0`). The worst case is
+  a redundant rebuild and a duplicate `.npz`, never a wrong result. Every in-repo caller already
+  passes floats. Fixing it in the shared `tier_key` would invalidate all existing Tier A caches
+  for no practical gain.
+- **`tier_key(mesh_key=..., **asdict(config))` would collide if a `TerrainConfig` field were ever
+  named `mesh_key`.** No field has that name; this is latent only.
+
+**Dismissed:**
+- **Z-fighting of the coastline line in top view.** The reviewer flagged it without checking a
+  render. The coastline drew cleanly in all three top-view renders from QA.
+
+Numbers after the fixes: 27 tests pass, up from 22 at the first draft. The fixes added 4
+config-validation cases and 1 code-version test. The QA tables above are unaffected. Fix 1 changes only cache
+keys, not z, and none of the other fixes touch generator output.
 
 ## Verdict
 
-_Pending code review._
+No outstanding issues. Ready to merge pending your review.
