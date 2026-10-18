@@ -1,4 +1,5 @@
 import dataclasses
+import os
 from pathlib import Path
 
 import numpy as np
@@ -6,6 +7,7 @@ import pytest
 
 from hydrosim.config import MeshConfig, TerrainConfig
 from hydrosim.mesh.state import build_mesh, mesh_key
+from hydrosim.terrain import state as terrain_state
 from hydrosim.terrain.envelope import smoothstep_down
 from hydrosim.terrain.generators import GENERATORS, cone, get_generator
 from hydrosim.terrain.state import build_terrain, terrain_key
@@ -15,8 +17,16 @@ MESH_r = 50.0
 
 
 @pytest.fixture(scope="module")
-def mesh():
-    return build_mesh(MeshConfig(mesh_seed=0, r=MESH_r, R=MESH_R))
+def mesh(tmp_path_factory: pytest.TempPathFactory):
+    """Built inside a temp CWD: the mesh cache is CWD-relative, and module-scoped
+    fixtures run before the function-scoped isolated_cache chdir below, so without
+    this the mesh would come from (and could be stale in) the repo's cache/."""
+    previous = os.getcwd()
+    os.chdir(tmp_path_factory.mktemp("mesh_cache"))
+    try:
+        return build_mesh(MeshConfig(mesh_seed=0, r=MESH_r, R=MESH_R))
+    finally:
+        os.chdir(previous)
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +87,16 @@ def test_terrain_key_inherits_mesh_key(mesh):
     for name, value in changes.items():
         changed = dataclasses.replace(config, **{name: value})
         assert terrain_key(mesh, changed) != base, name
+
+
+def test_terrain_key_includes_code_version(mesh, monkeypatch: pytest.MonkeyPatch):
+    """A generator-code change (signalled by bumping the version) must invalidate
+    cached terrain even though TerrainConfig is unchanged."""
+    base = terrain_key(mesh, TerrainConfig())
+    monkeypatch.setattr(
+        terrain_state, "_TERRAIN_CODE_VERSION", terrain_state._TERRAIN_CODE_VERSION + 1
+    )
+    assert terrain_key(mesh, TerrainConfig()) != base
 
 
 # --- Tier 2: closed-form values -----------------------------------------------
