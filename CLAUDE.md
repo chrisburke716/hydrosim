@@ -50,6 +50,15 @@ check diagnostic histograms), sweep the parameter range the relevant doc specifi
 just one default scale, and spot-check a couple of other seeds for systematic bias. Keep this
 lightweight and ad hoc, not a fixed checklist to automate.
 
+**QA results get written up in-repo, not as a PR.** One `.claude/notes/step-N-qa.md` per build
+step, written when requesting merge review: sweep/seed-sweep tables (plain markdown, no images
+needed), timing before/after any fixes, and a summary of any independent `/code-review` pass
+(what was fixed vs. accepted as a deliberate trade-off, and why). Include 2-3 representative
+screenshots under `.claude/notes/images/`, not every render produced during QA — a handful of
+small PNGs is negligible repo weight. Deliberately not GitHub PRs: the only real advantage a PR
+would add here is free image hosting, which doesn't justify the push/GitHub-account dependency
+this project has otherwise avoided, for content only the user will read.
+
 ## Testing philosophy
 
 This is a personal project — it doesn't need bulletproof coverage — but the numerics mean a
