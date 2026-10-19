@@ -18,6 +18,12 @@ from hydrosim.config import PartitionConfig
 from hydrosim.mesh.state import MeshState
 from hydrosim.terrain.state import TerrainState, terrain_key
 
+# Bump whenever partition *code* changes the masks for an unchanged config (e.g. the
+# strict z < sea_level test, the active-edge rule). Nothing in Tier C is persisted,
+# but Tier D and recording key their runs on partition_key, and the key can't see
+# code -- same bug class as _TERRAIN_CODE_VERSION / Tier A's _POISSON_K.
+_PARTITION_CODE_VERSION = 1
+
 
 def ocean_mask(
     indptr: np.ndarray,
@@ -82,9 +88,14 @@ class PartitionState:
 
 
 def partition_key(terrain: TerrainState, config: PartitionConfig) -> str:
-    """Tier C key: the inherited Tier B key plus every PartitionConfig field, so any
-    mesh, terrain or sea-level change gives a new key."""
-    return cache.tier_key(terrain_key=terrain.key, **dataclasses.asdict(config))
+    """Tier C key: the inherited Tier B key, _PARTITION_CODE_VERSION, and every
+    PartitionConfig field, so any mesh, terrain, partition-code or sea-level change
+    gives a new key."""
+    return cache.tier_key(
+        terrain_key=terrain.key,
+        partition_code_version=_PARTITION_CODE_VERSION,
+        **dataclasses.asdict(config),
+    )
 
 
 def build_partition(

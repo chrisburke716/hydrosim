@@ -8,6 +8,8 @@ import pytest
 from hydrosim.config import MeshConfig, PartitionConfig, TerrainConfig
 from hydrosim.hydro.partition import build_partition, ocean_mask, partition_key
 from hydrosim.mesh.state import build_mesh, mesh_key
+from hydrosim.hydro import partition as partition_module
+from hydrosim.terrain.generators import _PIT_RHO, _PIT_SIGMA
 from hydrosim.terrain.state import build_terrain, terrain_key
 
 MESH_R = 1000.0
@@ -22,6 +24,19 @@ def mesh(tmp_path_factory: pytest.TempPathFactory):
     os.chdir(tmp_path_factory.mktemp("mesh_cache"))
     try:
         return build_mesh(MeshConfig(mesh_seed=0, r=MESH_r, R=MESH_R))
+    finally:
+        os.chdir(previous)
+
+
+@pytest.fixture(scope="module")
+def fine_mesh(tmp_path_factory: pytest.TempPathFactory):
+    """r = 15 m (~9k points, ~6 s cold): cone_pit's sub-sea disc has radius ~0.04 R
+    = 40 m, which the default r = 50 m test mesh resolves as only 1-3 vertices.
+    Same temp-CWD isolation as `mesh`."""
+    previous = os.getcwd()
+    os.chdir(tmp_path_factory.mktemp("fine_mesh_cache"))
+    try:
+        return build_mesh(MeshConfig(mesh_seed=0, r=15.0, R=MESH_R))
     finally:
         os.chdir(previous)
 
@@ -47,27 +62,30 @@ def test_cone_ocean_is_everything_below_sea_level(mesh, sea_level):
     assert part.active_idx.size > 0
 
 
-def test_endorheic_basin_stays_active(mesh):
+def test_endorheic_basin_stays_active(fine_mesh):
     """cone_pit's pit dips below sea level but is ringed by dry land, so it must
     stay active (DECISIONS #4: endorheic, fills from rain), while every other
     below-sea-level vertex is ring-connected ocean."""
-    terrain = build_terrain(mesh, TerrainConfig(generator="cone_pit"))
-    part = build_partition(mesh, terrain, PartitionConfig(sea_level=0.0))
-    x, y = mesh.points[:, 0], mesh.points[:, 1]
+    terrain = build_terrain(fine_mesh, TerrainConfig(generator="cone_pit"))
+    part = build_partition(fine_mesh, terrain, PartitionConfig(sea_level=0.0))
+    x, y = fine_mesh.points[:, 0], fine_mesh.points[:, 1]
+    d_pit = np.hypot(x - _PIT_RHO * MESH_R, y)
 
-    pit_centre = np.argmin(np.hypot(x - 0.3 * MESH_R, y))
+    pit_centre = np.argmin(d_pit)
     assert terrain.z[pit_centre] < 0.0
     assert not part.dirichlet[pit_centre]
 
     endorheic = (terrain.z < 0.0) & ~part.dirichlet
-    assert endorheic.any()
-    # Sub-sea part of the pit lies well within 3 sigma (0.18 R) of its centre.
-    assert np.all(np.hypot(x[endorheic] - 0.3 * MESH_R, y[endorheic]) < 0.18 * MESH_R)
+    # A multi-vertex basin (15-18 vertices across seeds 0-2 at r = 15 m), so the
+    # flood fill is exercised inside the basin, not just on one isolated vertex.
+    assert endorheic.sum() >= 10
+    # Sub-sea radius is ~0.71 sigma (1 - rho = 0.9 g at rho ~ 0.3); 1.5 sigma bounds it.
+    pit_radius = 1.5 * _PIT_SIGMA * MESH_R
+    assert np.all(d_pit[endorheic] < pit_radius)
 
     # Everything below sea level outside the pit is ocean.
-    far_from_pit = np.hypot(x - 0.3 * MESH_R, y) >= 0.18 * MESH_R
     below = terrain.z < 0.0
-    assert part.dirichlet[below & far_from_pit].all()
+    assert part.dirichlet[below & (d_pit >= pit_radius)].all()
 
 
 def test_masks_are_consistent(mesh):
@@ -117,6 +135,19 @@ def test_partition_key_inherits_upstream_keys(mesh):
     assert partition_key(other_terrain, config) != base
 
     assert {f.name for f in dataclasses.fields(PartitionConfig)} == {"sea_level"}
+
+
+def test_partition_key_includes_code_version(mesh, monkeypatch: pytest.MonkeyPatch):
+    """A partition-code change (signalled by bumping the version) must change the
+    key even though PartitionConfig is unchanged."""
+    terrain = build_terrain(mesh, TerrainConfig())
+    base = partition_key(terrain, PartitionConfig())
+    monkeypatch.setattr(
+        partition_module,
+        "_PARTITION_CODE_VERSION",
+        partition_module._PARTITION_CODE_VERSION + 1,
+    )
+    assert partition_key(terrain, PartitionConfig()) != base
 
 
 # --- Tier 2: closed-form flood fill --------------------------------------------
