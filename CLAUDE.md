@@ -48,11 +48,21 @@ Branch off `main` for each build step, push `main` to `origin` (github.com/chris
 private) after each merge so the project is tracked on GitHub — but feature branches stay
 local-only, not pushed, since there's still no PR workflow.
 
-**Never merge into `main` without explicit permission.** Commit freely while working on a build
+**Never change `main` without explicit permission.** Commit freely while working on a build
 step's branch. Once that step's acceptance checks pass, stop and let the user review before any
-`git merge` into `main` — do not merge on your own judgment, even if the checks pass. Also
-hard-enforced by a `PreToolUse` hook (`.claude/hooks/block-merge-to-main.sh`) that forces a real
-confirmation prompt for any `git merge` targeting `main` — don't try to route around it.
+`git merge` into `main` — do not merge on your own judgment, even if the checks pass. The same
+goes for any other change to `main` (direct commits, resets, etc.) — do tooling/doc work on a
+branch too. Hard-enforced in two layers — don't try to route around either:
+- A git `reference-transaction` hook (`.claude/hooks/git-reference-transaction.sh`) refuses any
+  update to `refs/heads/main` from a Claude Code session (`CLAUDECODE=1`) unless the command
+  carries `HYDROSIM_ALLOW_MAIN_UPDATE=1`. The user's own terminal is unaffected.
+- A `PreToolUse` hook (`.claude/hooks/guard-main-approval.sh`) forces a real approval prompt for
+  any Bash command containing that variable (or `CLAUDECODE`).
+
+So once the user has OK'd a merge: `HYDROSIM_ALLOW_MAIN_UPDATE=1 git merge --ff-only <branch>`
+from `main`, and they confirm in the dialog. `.git/hooks` isn't versioned, so a fresh clone
+needs `ln -s ../../.claude/hooks/git-reference-transaction.sh .git/hooks/reference-transaction`;
+`bash .claude/hooks/test-guard-main.sh` self-tests the git hook in a throwaway repo.
 
 **Docstrings + targeted comments, not silence.** Every public function/class gets a docstring
 covering its functionality and contract (units, invariants, what's guaranteed vs. not). Add an

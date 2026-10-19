@@ -67,7 +67,8 @@ on confirmation, per that skill's own workflow.
 ## 7. Request merge
 
 Summarize what's ready and ask for explicit permission to merge into `main`. Never merge without
-it, even if every check passed — also hard-enforced by this repo's `block-merge-to-main` hook.
+it, even if every check passed — also hard-enforced by this repo's main-guard hooks (see "Never
+change `main`" in CLAUDE.md for the approved merge command).
 After merging, push `main` to `origin` so GitHub stays current (feature branches stay
 local-only — see "Branching" in CLAUDE.md).
 
