@@ -31,8 +31,9 @@ Scope decisions agreed with the user before planning:
   of R, and σ = 0.06.
 - The pit sits inside `f`, before `apply_envelope`, so the collar stays exactly `−ring_depth`.
 - Pit-bottom z = `relief · (0.7 − 0.9) = −0.2 · relief` (−200 m at the defaults), well inside the
-  land mass. The coast is at ρ ≈ 0.79 and the pit is 5σ from both the centre and the coast, so
-  the depression is closed.
+  land mass. The coast is at ρ ≈ 0.79. The pit is 5σ from the centre and about 8σ from the
+  coast, so the depression is closed. (This was corrected in code review; the original text said
+  "5σ from both".)
 - The pit geometry is fixed as module constants rather than `TerrainConfig` fields. This is a
   QA/test fixture terrain, and fields would add cone-irrelevant knobs to every Tier B key.
 - `_TERRAIN_CODE_VERSION` is **not** bumped. The cone's output doesn't change, and the new name

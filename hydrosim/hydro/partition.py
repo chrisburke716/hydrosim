@@ -16,7 +16,7 @@ from scipy.sparse.csgraph import connected_components
 from hydrosim import cache
 from hydrosim.config import PartitionConfig
 from hydrosim.mesh.state import MeshState
-from hydrosim.terrain.state import TerrainState
+from hydrosim.terrain.state import TerrainState, terrain_key
 
 
 def ocean_mask(
@@ -50,7 +50,8 @@ def ocean_mask(
     seed_labels = np.unique(full_labels[seeds])
     seed_labels = seed_labels[seed_labels >= 0]
 
-    return np.isin(full_labels, seed_labels) & wet
+    # Dry vertices keep label -1, which was filtered out of seed_labels above.
+    return np.isin(full_labels, seed_labels)
 
 
 @dataclass(frozen=True)
@@ -91,10 +92,15 @@ def build_partition(
 ) -> PartitionState:
     """Flood-fill the ocean from the ring and build the active-set masks.
 
-    Raises ValueError if any ring vertex is not below sea level (the ring must be
-    wet, DECISIONS #4: a dry ring has K -> 0 and stops conducting), or if the whole
-    domain floods (no active vertices left to simulate).
+    Raises ValueError if `terrain` was not built on `mesh`, if any ring vertex is not
+    below sea level (the ring must be wet, DECISIONS #4: a dry ring has K -> 0 and
+    stops conducting), or if the whole domain floods (no active vertices left).
     """
+    # Equal-N terrain from a different mesh would otherwise pass silently, giving a
+    # mask built from one mesh's adjacency and another mesh's z.
+    if terrain.key != terrain_key(mesh, terrain.config):
+        raise ValueError("terrain was not built on this mesh (terrain key mismatch)")
+
     z = terrain.z
     n_ring = mesh.n_ring
     if not np.all(z[:n_ring] < config.sea_level):

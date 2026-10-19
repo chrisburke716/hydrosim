@@ -41,9 +41,10 @@ def cone(
 # cone_pit geometry, in units of R / of relief. Fixed rather than TerrainConfig
 # fields: cone_pit is a QA/test fixture, and fields would add pit-only knobs to every
 # generator's Tier B key. Chosen so the pit bottom sits at f = 0.7 - 0.9 = -0.2
-# (z = -0.2 * relief, below default sea level) while its centre is 5 sigma from both
-# the domain centre and the default coast (rho ~ 0.79), so the sub-sea-level region is
-# a closed depression on dry land. Changing these changes cone_pit's z for an
+# (z = -0.2 * relief, below default sea level) while its centre is 5 sigma from the
+# domain centre and ~8 sigma from the default coast (rho ~ 0.79), so the sub-sea-level
+# region is a closed depression on dry land. (With the default envelope the rim toward
+# the coast peaks near z ~ 0.51 * relief, so the pit stays closed up to that sea level.) Changing these changes cone_pit's z for an
 # unchanged config: bump _TERRAIN_CODE_VERSION in terrain/state.py if you do.
 _PIT_RHO = 0.3
 _PIT_SIGMA = 0.06

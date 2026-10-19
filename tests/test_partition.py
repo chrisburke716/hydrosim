@@ -160,6 +160,22 @@ def test_dry_ring_raises(mesh):
         build_partition(mesh, terrain, PartitionConfig(sea_level=-150.0))
 
 
+def test_terrain_from_other_mesh_raises(mesh):
+    """Equal-N terrain from a different mesh must not silently partition."""
+    terrain = build_terrain(mesh, TerrainConfig())
+    foreign = dataclasses.replace(
+        terrain,
+        key=terrain_key(
+            dataclasses.replace(
+                mesh, key=mesh_key(dataclasses.replace(mesh.config, mesh_seed=1))
+            ),
+            TerrainConfig(),
+        ),
+    )
+    with pytest.raises(ValueError, match="not built on this mesh"):
+        build_partition(mesh, foreign, PartitionConfig())
+
+
 def test_all_ocean_raises(mesh):
     terrain = build_terrain(mesh, TerrainConfig(relief=1000.0))
     with pytest.raises(ValueError, match="floods the whole domain"):
