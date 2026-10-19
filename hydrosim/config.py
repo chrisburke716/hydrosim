@@ -58,3 +58,17 @@ class TerrainConfig:
                 "need 0 < envelope_inner < envelope_outer <= 1, got "
                 f"{self.envelope_inner}, {self.envelope_outer}"
             )
+
+
+@dataclass(frozen=True)
+class PartitionConfig:
+    """Tier C (partition) parameters. Every field is part of the Tier C key in
+    hydrosim.hydro.partition.build_partition, together with the inherited Tier B key.
+
+    sea_level: free-surface elevation (m) the ocean is pinned at. Vertices with
+        z < sea_level that connect to the ring become Dirichlet (DECISIONS #4).
+        Not validated here: the constraints that matter (ring wet, island non-empty)
+        depend on the terrain, so build_partition checks them.
+    """
+
+    sea_level: float = 0.0
