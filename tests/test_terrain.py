@@ -9,7 +9,7 @@ from hydrosim.config import MeshConfig, TerrainConfig
 from hydrosim.mesh.state import build_mesh, mesh_key
 from hydrosim.terrain import state as terrain_state
 from hydrosim.terrain.envelope import smoothstep_down
-from hydrosim.terrain.generators import GENERATORS, cone, get_generator
+from hydrosim.terrain.generators import GENERATORS, cone, cone_pit, get_generator
 from hydrosim.terrain.state import build_terrain, terrain_key
 
 MESH_R = 1000.0
@@ -127,6 +127,19 @@ def test_cone_closed_form():
     z = cone(x, y, R, TerrainConfig(), np.random.default_rng(0))
 
     np.testing.assert_allclose(z, [1000.0, 37.5, 37.5, -150.0])
+
+
+def test_cone_pit_closed_form():
+    """Default config. Pit centre (0.3R, 0): m = 1, f = 0.7 - 0.9 = -0.2, so
+    z = -200. Mirror point (-0.3R, 0) is d = 0.6 = 10 sigma from the pit, where the
+    Gaussian is e^-50 ~ 0, so it is the plain cone: z = 700. Ring point: -150."""
+    R = 1000.0
+    x = np.array([300.0, -300.0, -R])
+    y = np.array([0.0, 0.0, 0.0])
+
+    z = cone_pit(x, y, R, TerrainConfig(), np.random.default_rng(0))
+
+    np.testing.assert_allclose(z, [-200.0, 700.0, -150.0])
 
 
 # --- Tier 3: contracts ---------------------------------------------------------
