@@ -14,6 +14,7 @@ uv run pytest                              # run the test suite
 uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --help for args)
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
+uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -77,7 +78,8 @@ must not touch the repo cache need to chdir *before* building, including in modu
 fixtures (which run before function-scoped ones).
 
 **Cache keys see config, not code.** A tier's key hashes its config fields plus explicit
-constants (`_POISSON_K` in `mesh/state.py`, `_TERRAIN_CODE_VERSION` in `terrain/state.py`).
+constants (`_POISSON_K` in `mesh/state.py`, `_TERRAIN_CODE_VERSION` in `terrain/state.py`,
+`_PARTITION_CODE_VERSION` in `hydro/partition.py` — Tier C isn't persisted, but runs key on it).
 When changing code that alters a tier's output for an unchanged config, bump/include the
 relevant constant, or stale cached arrays get served silently.
 
