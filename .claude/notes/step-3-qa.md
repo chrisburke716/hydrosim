@@ -86,8 +86,64 @@ decision not to persist Tier C to disk.
 
 ## Independent code review
 
-_Placeholder: filled in after the `/code-review` pass and triage._
+The built-in `/code-review` skill (effort high) was run in a fresh background agent with no
+context from the implementation session, against `main...step-3-partition`. It found **no
+correctness bugs**. It confirmed that each plausible-but-wrong variant fails at least one test:
+- no flood fill
+- `<=` in place of `<`
+- an unrestricted fill
+- keying on the config instead of the key
+
+It raised 9 smaller findings. Before acting I reproduced the load-bearing claims:
+- The pit sits (0.7935 − 0.3) / 0.06 = 8.2σ from the coast.
+- The test-scale basin has 1–3 endorheic vertices on mesh seeds 0–2, at both sea level 0 and
+  sea level 200.
+- Equal-N terrain from another mesh passes silently. This follows directly from the code. The
+  reviewer itself corrected the skill's claim that a longer terrain array would also pass
+  silently: unequal N raises.
+
+**Fixed (mechanical; no change for valid inputs):**
+- `build_partition` raises `ValueError` if `terrain.key` doesn't match `terrain_key(mesh,
+  terrain.config)`, meaning the terrain was built on another mesh. A test covers it.
+- Corrected the `cone_pit` comment, which said "5σ from both centre and coast". The pit is 5σ
+  from the centre and about 8σ from the coast. The comment also now notes that the pit stays
+  closed up to a sea level of about 0.51 · relief. The same correction was made in
+  `step-3-plan.md`.
+- Removed a redundant `& wet` from `ocean_mask`. Dry vertices already carry label −1, which is
+  filtered out of the seed labels.
+
+**Fixed (your decision):**
+- **No code-version constant in the Tier C key.** Added `_PARTITION_CODE_VERSION`, folded into
+  `partition_key`, with a test that bumping it changes the key. Nothing in Tier C is persisted
+  yet, but Step 4 and recording will key runs on it (CLAUDE.md, "Cache keys see config, not
+  code").
+- **Fragile endorheic acceptance test.** The test now uses its own module-scoped mesh at
+  r = 15 m (about 9k points), which resolves the pit as 15–18 vertices on seeds 0–2. Pit
+  position and radius now come from `_PIT_RHO` and `_PIT_SIGMA`, the vertex count must be at
+  least 10, and the containment bound is tightened from 3σ to 1.5σ. The cost is a 6.8 s cold
+  fixture build, which takes the suite from about 4 s to about 10 s. `cone_pit` itself is
+  unchanged, so the QA tables above still stand.
+
+**Accepted as trade-offs:**
+- **The key depends on int vs float `sea_level`.** This is the same `tier_key` behaviour
+  already accepted in Step 2. The worst case is a redundant key, never a wrong result.
+- **`partition_render.py` recomputes coupling edges instead of reusing `active_edge_mask`.** The
+  coupling edges are a subset that the mask alone doesn't identify. Keeping the script's
+  computation independent is mildly useful for a visual cross-check.
+- **The generated-flag loop would mis-parse a future bool field.** It is latent: no bool fields
+  exist, and the pattern is shared with `terrain_render.py`.
+
+**Dismissed:**
+- **Shoreline contour z-fighting in the render.** The reviewer didn't render it. The black
+  contour draws cleanly in all three QA screenshots above.
+
+Numbers after the fixes:
+- 40 tests pass, up from 38 at the first draft. The fixes added the foreign-terrain test and the
+  code-version test.
+- The QA sweep was re-run after the mechanical fixes. All 12 rows are still identical to the
+  BFS, with 0 Dirichlet vertices at or above sea level. The version-constant change affects
+  keys only.
 
 ## Verdict
 
-_Pending code review._
+No outstanding issues. Ready to merge pending your review.
