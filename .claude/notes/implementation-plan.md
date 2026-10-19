@@ -37,6 +37,7 @@ agreement — this table is just the map. Only Step 1 is detailed below; later s
 own plan file:
 
 - Step 2 (analytic terrain): [`step-2-plan.md`](step-2-plan.md)
+- Step 3 (Tier C partition): [`step-3-plan.md`](step-3-plan.md)
 
 ## Build Step 1: Tier A (mesh) — module-level plan
 
