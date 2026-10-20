@@ -38,6 +38,7 @@ own plan file:
 
 - Step 2 (analytic terrain): [`step-2-plan.md`](step-2-plan.md)
 - Step 3 (Tier C partition): [`step-3-plan.md`](step-3-plan.md)
+- Step 4 (diffusive-wave loop, constant K): [`step-4-plan.md`](step-4-plan.md)
 
 ## Build Step 1: Tier A (mesh) — module-level plan
 
