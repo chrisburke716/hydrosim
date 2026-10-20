@@ -1,44 +1,17 @@
 import dataclasses
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from hydrosim.config import MeshConfig, PartitionConfig, TerrainConfig
+from hydrosim.config import PartitionConfig, TerrainConfig
 from hydrosim.hydro.partition import build_partition, ocean_mask, partition_key
-from hydrosim.mesh.state import build_mesh, mesh_key
+from hydrosim.mesh.state import mesh_key
 from hydrosim.hydro import partition as partition_module
 from hydrosim.terrain.generators import _PIT_RHO, _PIT_SIGMA
 from hydrosim.terrain.state import build_terrain, terrain_key
 
 MESH_R = 1000.0
-MESH_r = 50.0
-
-
-@pytest.fixture(scope="module")
-def mesh(tmp_path_factory: pytest.TempPathFactory):
-    """Built inside a temp CWD: the mesh cache is CWD-relative, and module-scoped
-    fixtures run before the function-scoped isolated_cache chdir below."""
-    previous = os.getcwd()
-    os.chdir(tmp_path_factory.mktemp("mesh_cache"))
-    try:
-        return build_mesh(MeshConfig(mesh_seed=0, r=MESH_r, R=MESH_R))
-    finally:
-        os.chdir(previous)
-
-
-@pytest.fixture(scope="module")
-def fine_mesh(tmp_path_factory: pytest.TempPathFactory):
-    """r = 15 m (~9k points, ~6 s cold): cone_pit's sub-sea disc has radius ~0.04 R
-    = 40 m, which the default r = 50 m test mesh resolves as only 1-3 vertices.
-    Same temp-CWD isolation as `mesh`."""
-    previous = os.getcwd()
-    os.chdir(tmp_path_factory.mktemp("fine_mesh_cache"))
-    try:
-        return build_mesh(MeshConfig(mesh_seed=0, r=15.0, R=MESH_R))
-    finally:
-        os.chdir(previous)
 
 
 @pytest.fixture(autouse=True)
