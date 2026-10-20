@@ -72,3 +72,28 @@ class PartitionConfig:
     """
 
     sea_level: float = 0.0
+
+
+@dataclass(frozen=True)
+class HydroConfig:
+    """Tier D (solve) parameters for the diffusive-wave loop (DECISIONS #2/#3/#5).
+
+    K: edge conductance (m^2/s), constant for build step 4 apart from upwind dry
+        gating (hydro.conductance); step 5 replaces it with Manning K(h, S) + K_max.
+    rain_mm_hr: R0, the domain-mean rain rate (mm/hr; converted to m/s once, at the
+        Rain boundary). Reference: ~1 moderate, ~10 heavy, ~50 extreme.
+    cfl: safety factor c on the explicit diffusive bound dt <= c min_i A_i / sum_j
+        w_ij K_ij; 0 < cfl <= 1 (above 1 forward Euler is unstable).
+    """
+
+    K: float = 5000.0
+    rain_mm_hr: float = 10.0
+    cfl: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.K <= 0.0:
+            raise ValueError(f"K must be > 0, got {self.K}")
+        if self.rain_mm_hr < 0.0:
+            raise ValueError(f"rain_mm_hr must be >= 0, got {self.rain_mm_hr}")
+        if not 0.0 < self.cfl <= 1.0:
+            raise ValueError(f"need 0 < cfl <= 1, got {self.cfl}")
