@@ -78,7 +78,7 @@ def save_snapshots(mesh: MeshState, res: RunResult, out_dir: Path) -> None:
 
 
 def save_timeseries(res: RunResult, path: str) -> None:
-    """Q_in/Q_out (frame-averaged), storage, mass error, and dt range vs time."""
+    """Q_in/Q_out (frame-averaged), storage, mass error, and dt vs time."""
     t_hr = res.t / 3600.0
     dt_frame = np.diff(res.t)
     fig, axes = plt.subplots(4, 1, figsize=(7, 9), sharex=True)
@@ -90,8 +90,9 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[1].set_ylabel("storage (m³)")
     axes[2].semilogy(t_hr[1:], np.maximum(mass_error(res)[1:], 1e-18))
     axes[2].set_ylabel("rel. mass error")
-    axes[3].plot(t_hr[1:], res.min_dt[1:], label="min dt")
-    axes[3].plot(t_hr[1:], res.max_dt[1:], label="max dt")
+    finite = np.where(np.isfinite(res.dt_bound_min), res.dt_bound_min, np.nan)
+    axes[3].plot(t_hr[1:], finite[1:], label="min stability bound")
+    axes[3].plot(t_hr[1:], res.max_dt[1:], label="max dt taken")
     axes[3].set_ylabel("dt (s)")
     axes[3].set_xlabel("t (hr)")
     axes[3].legend()
@@ -145,7 +146,8 @@ def main() -> None:
     print(
         f"N={len(mesh.points)} active={partition.active_idx.size}  "
         f"t_end={res.t[-1] / 3600:.2f} h  substeps={steps}  "
-        f"dt=[{np.nanmin(res.min_dt):.3g}, {np.nanmax(res.max_dt):.3g}] s\n"
+        f"min dt bound={np.nanmin(res.dt_bound_min):.3g} s  "
+        f"max dt taken={np.nanmax(res.max_dt):.3g} s\n"
         f"wall={wall:.2f} s  per-step={1e3 * wall / max(steps, 1):.3f} ms  "
         f"out/in={res.cum_out[-1] / res.cum_in[-1]:.4f}  "
         f"max rel mass err={mass_error(res).max():.2e}  min h={res.h.min():.2e} m"

@@ -137,9 +137,13 @@ class RunResult:
     storage: sum A h over active vertices (m^3), float64 (from the float64 state,
         not the float32 frames).
     cum_in, cum_out: integral of Q_in / Q_out from 0 to t[k] (m^3).
-    n_steps: cumulative substep count; min_dt, max_dt: over the substeps that ended
-        in this frame's interval (NaN for frame 0); max_limited: max n_limited over
-        those substeps.
+    n_steps: cumulative substep count. Over the substeps that ended in this
+        frame's interval (NaN for frame 0):
+        dt_bound_min: min of the diffusive stability bound stable_dt (inf if nothing
+            conducted). This, not the smallest dt taken, is the stiffness measure:
+            each interval's last substep is shortened to land on the frame time.
+        max_dt: largest dt actually taken (<= frame_interval by construction).
+        max_limited: max n_limited.
     active_idx: full-mesh index of each column of h.
     """
 
@@ -149,7 +153,7 @@ class RunResult:
     cum_in: np.ndarray
     cum_out: np.ndarray
     n_steps: np.ndarray
-    min_dt: np.ndarray
+    dt_bound_min: np.ndarray
     max_dt: np.ndarray
     max_limited: np.ndarray
     active_idx: np.ndarray
@@ -264,7 +268,7 @@ def run(
     cum_in = np.zeros(n_frames)
     cum_out = np.zeros(n_frames)
     n_steps = np.zeros(n_frames, dtype=np.int64)
-    min_dt = np.full(n_frames, np.nan)
+    dt_bound_min = np.full(n_frames, np.nan)
     max_dt = np.full(n_frames, np.nan)
     max_limited = np.zeros(n_frames, dtype=np.int64)
 
@@ -281,7 +285,8 @@ def run(
                 eta, h_state, problem.rows, problem.indices, problem.edge_mask, config.K
             )
             remaining = t_target - t
-            dt = min(stable_dt(problem, K_edge, config.cfl), remaining)
+            bound = stable_dt(problem, K_edge, config.cfl)
+            dt = min(bound, remaining)
             h_state, fl = step(problem, h_state, eta, K_edge, rain.rate(t), dt)
             # Snap onto the frame time when this substep (nearly) reaches it, so
             # roundoff in t never spawns a spurious sliver substep.
@@ -289,12 +294,12 @@ def run(
             total_in += dt * fl.Q_in
             total_out += dt * fl.Q_out
             steps += 1
-            lo, hi, lim = min(lo, dt), max(hi, dt), max(lim, fl.n_limited)
+            lo, hi, lim = min(lo, bound), max(hi, dt), max(lim, fl.n_limited)
 
         h[k] = h_state[act]
         stor[k] = storage(problem, h_state)
         cum_in[k], cum_out[k], n_steps[k] = total_in, total_out, steps
-        min_dt[k], max_dt[k], max_limited[k] = lo, hi, lim
+        dt_bound_min[k], max_dt[k], max_limited[k] = lo, hi, lim
 
     return RunResult(
         t=t_arr,
@@ -303,7 +308,7 @@ def run(
         cum_in=cum_in,
         cum_out=cum_out,
         n_steps=n_steps,
-        min_dt=min_dt,
+        dt_bound_min=dt_bound_min,
         max_dt=max_dt,
         max_limited=max_limited,
         active_idx=act,
