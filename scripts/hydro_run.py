@@ -93,6 +93,7 @@ def save_timeseries(res: RunResult, path: str) -> None:
     finite = np.where(np.isfinite(res.dt_bound_min), res.dt_bound_min, np.nan)
     axes[3].plot(t_hr[1:], finite[1:], label="min stability bound")
     axes[3].plot(t_hr[1:], res.max_dt[1:], label="max dt taken")
+    axes[3].set_yscale("log")
     axes[3].set_ylabel("dt (s)")
     axes[3].set_xlabel("t (hr)")
     axes[3].legend()
