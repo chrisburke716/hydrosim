@@ -22,6 +22,23 @@ stays a per-edge array recomputed each step, so Step 5 replaces the body of one 
 
 ## Design choices (within the settled decisions)
 
+> **Revised during implementation (2026-10-21).** Two findings changed the bullets below. They
+> are kept as originally written for the record.
+> 1. **The prognostic variable is h, not η** (user decision).
+>    - Storing η lost increments below ulp(η) ≈ 1e-13 m at η ≈ 1 km. Mass then closed only to
+>      6e-12 relative after 1 hour, and the error grows with step count. The cause was confirmed
+>      by scaling the relief: the error fell to 2e-13 at 100 m.
+>    - Storing h closes mass to about 1e-14.
+>    - The cost is that a general flat η = c is flat only to about 1 ulp. That gives a bounded
+>      spurious flux of order w·K·ulp(c), which does not accumulate. A lake at η = 0 stays
+>      bit-exact, because z + (−z) = 0 exactly.
+>    - The PLAN §6 check "exactly zero flux" therefore reads "zero to roundoff" for general c.
+>      Mass conservation was judged the more important invariant.
+> 2. **Net inflow uses a row sum of the per-entry differences** w·K·α·(η_j − η_i), via
+>    `np.bincount` over the CSR entries, instead of the matvec `C @ η − rowsum(C)·η`. The matvec
+>    rounds Σcη and (Σc)·η differently, so it is not zero on a flat surface. The pattern is still
+>    Tier A's and is never rebuilt; there is just no `csr_matrix` object.
+
 - **The prognostic variable is η, not h.** The update is `η_i += dt · (net_i / A_i + rain_i)`,
   and z is fixed, so this is the same equation as §2.
   - Storing η makes "flat ⇒ zero flux" exact in floating point. η_j − η_i is exactly 0 when the
