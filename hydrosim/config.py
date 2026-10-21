@@ -84,11 +84,16 @@ class HydroConfig:
         Rain boundary). Reference: ~1 moderate, ~10 heavy, ~50 extreme.
     cfl: safety factor c on the explicit diffusive bound dt <= c min_i A_i / sum_j
         w_ij K_ij; 0 < cfl <= 1 (above 1 forward Euler is unstable).
+    rain_ramp_s: onset ramp t_ramp (s): rain rises linearly from 0 to R0 over
+        [0, t_ramp], with dt <= t_ramp / 10 during the ramp (DECISIONS #3/#5).
+        Avoids a dry start's first substep spanning a whole frame (nothing conducts,
+        so the diffusive bound is infinite). 0 = sharp onset, no cap.
     """
 
     K: float = 5000.0
     rain_mm_hr: float = 10.0
     cfl: float = 0.5
+    rain_ramp_s: float = 600.0
 
     def __post_init__(self) -> None:
         if self.K <= 0.0:
@@ -97,3 +102,5 @@ class HydroConfig:
             raise ValueError(f"rain_mm_hr must be >= 0, got {self.rain_mm_hr}")
         if not 0.0 < self.cfl <= 1.0:
             raise ValueError(f"need 0 < cfl <= 1, got {self.cfl}")
+        if self.rain_ramp_s < 0.0:
+            raise ValueError(f"rain_ramp_s must be >= 0, got {self.rain_ramp_s}")

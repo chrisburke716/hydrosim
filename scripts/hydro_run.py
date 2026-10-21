@@ -143,7 +143,7 @@ def main() -> None:
     res = run(
         problem,
         hydro,
-        UniformRain(hydro.rain_mm_hr),
+        UniformRain(hydro.rain_mm_hr, hydro.rain_ramp_s),
         args.t_end_hr * 3600.0,
         args.frame_min * 60.0,
     )

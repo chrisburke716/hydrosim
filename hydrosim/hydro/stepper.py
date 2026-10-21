@@ -273,8 +273,10 @@ def run(
     """Integrate from t = 0 (dry start unless `h0`, shape (N,), given) to t_end (s), recording a
     frame every `frame_interval` (s) of simulated time.
 
-    Substeps take dt = min(stable_dt, time to next frame) (DECISIONS #3), recomputed
-    every substep from the current gated K; the last substep of each interval is
+    Substeps take dt = min(stable_dt, rain.dt_cap(t), time to next frame)
+    (DECISIONS #3), recomputed every substep from the current gated K; rain.dt_cap
+    is the t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
+    (nothing conducts yet, so stable_dt is inf). The last substep of each interval is
     shortened so frames land exactly on k * frame_interval. t_end is rounded up to a
     whole number of frames.
     """
@@ -321,7 +323,7 @@ def run(
             )
             remaining = t_target - t
             bound = stable_dt(problem, K_edge, config.cfl)
-            dt = min(bound, remaining)
+            dt = min(bound, rain.dt_cap(t), remaining)
             h_state, fl = step(problem, h_state, eta, K_edge, rain.rate(t), dt)
             # Snap onto the frame time when this substep (nearly) reaches it, so
             # roundoff in t never spawns a spurious sliver substep.

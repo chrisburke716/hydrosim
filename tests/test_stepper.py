@@ -38,10 +38,10 @@ def _step(problem, h, K, rain, dt):
 
 @pytest.fixture(scope="module")
 def dry_start_run(mesh, tmp_path_factory):
-    """cone_pit, dry start, 50 mm/hr for 1 hour in 10-minute frames. K = 50 gives a
-    diffusive bound of ~7.3 s on the r = 50 m mesh: 416 substeps, the first being a
-    single 600 s rain-only step (the island starts dry, so nothing conducts yet).
-    Runoff reaches the coast well within the hour. Built in its own temp CWD for
+    """cone_pit, dry start, 50 mm/hr (default 600 s onset ramp) for 1 hour in
+    10-minute frames. K = 50 gives a diffusive bound of ~7.3 s on the r = 50 m mesh;
+    the ramp's t_ramp/10 = 60 s cap bounds the first, all-dry substeps (whose
+    diffusive bound is infinite). Runoff reaches the coast well within the hour. Built in its own temp CWD for
     the same reason as conftest's meshes (module fixtures run before the autouse
     chdir)."""
     previous = os.getcwd()
@@ -51,7 +51,7 @@ def dry_start_run(mesh, tmp_path_factory):
     finally:
         os.chdir(previous)
     config = HydroConfig(K=50.0, rain_mm_hr=50.0)
-    result = run(problem, config, UniformRain(config.rain_mm_hr), 3600.0, 600.0)
+    result = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     return problem, config, result
 
 
@@ -191,6 +191,20 @@ def test_rain_unit_conversion():
     assert mm_per_hr_to_m_per_s(3.6) == pytest.approx(1e-6)
 
 
+def test_rain_ramp_closed_form():
+    """t_ramp = 600: g = t/600 up to 600 s then 1; dt cap 60 s only during the ramp;
+    ramp 0 is a sharp onset with no cap."""
+    rain = UniformRain(3.6, ramp_s=600.0)
+    rain.prepare(np.zeros(2), np.zeros(2), np.zeros(2), np.array([1.0, 3.0]))
+    assert [rain.g(t) for t in (0.0, 150.0, 600.0, 1e4)] == [0.0, 0.25, 1.0, 1.0]
+    np.testing.assert_allclose(rain.rate(150.0), [0.25e-6, 0.25e-6])
+    assert rain.dt_cap(0.0) == 60.0 and rain.dt_cap(599.0) == 60.0
+    assert rain.dt_cap(600.0) == np.inf
+
+    sharp = UniformRain(3.6)
+    assert sharp.g(0.0) == 1.0 and sharp.dt_cap(0.0) == np.inf
+
+
 # --- Tier 3: contracts ---------------------------------------------------------
 
 
@@ -200,23 +214,29 @@ def test_positivity(dry_start_run):
 
 
 def test_frames_on_schedule(dry_start_run):
-    """Simulated time really reaches each frame: with constant uniform rain the
-    integrated inflow must be exactly R0 * sum(A) * t[k] (res.t alone is just
-    np.arange and can't show a loop that skips time)."""
+    """Simulated time really reaches each frame (res.t alone is just np.arange and
+    can't show a loop that skips time). Uniform rain with a linear ramp has exact
+    inflow integral Q0 (t - t_ramp/2) for t >= t_ramp, Q0 = R0 sum(A). g is
+    evaluated at substep start, a left Riemann sum of an increasing ramp, so
+    cum_in sits *below* that by at most Q0 * t_ramp * (dt_max / t_ramp) / 2 with
+    dt_max = t_ramp / 10, i.e. Q0 t_ramp / 20."""
     problem, config, res = dry_start_run
     np.testing.assert_array_equal(res.t, np.arange(len(res.t)) * 600.0)
     assert np.nanmax(res.max_dt) <= 600.0
-    expected_in = (
-        mm_per_hr_to_m_per_s(config.rain_mm_hr)
-        * problem.A[problem.active_idx].sum()
-        * res.t
-    )
-    np.testing.assert_allclose(res.cum_in, expected_in, rtol=1e-12)
+    # Frame 1 spans the ramp: dt capped at t_ramp / 10.
+    assert res.max_dt[1] <= config.rain_ramp_s / 10.0
+
+    Q0 = mm_per_hr_to_m_per_s(config.rain_mm_hr) * problem.A[problem.active_idx].sum()
+    ramp = config.rain_ramp_s
+    after = res.t >= ramp
+    exact = Q0 * (res.t[after] - ramp / 2.0)
+    assert np.all(res.cum_in[after] <= exact * (1 + 1e-12))
+    assert np.all(res.cum_in[after] >= exact - Q0 * ramp / 20.0)
 
 
 def test_run_is_deterministic(dry_start_run):
     problem, config, res = dry_start_run
-    again = run(problem, config, UniformRain(config.rain_mm_hr), 3600.0, 600.0)
+    again = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     np.testing.assert_array_equal(again.h, res.h)
     np.testing.assert_array_equal(again.storage, res.storage)
 
@@ -228,11 +248,12 @@ def test_run_rejects_dry_ocean_h0(dry_start_run):
     h0 = initial_h(problem)
     h0[problem.dirichlet] = 0.0
     with pytest.raises(ValueError, match="Dirichlet"):
-        run(problem, config, UniformRain(config.rain_mm_hr), 600.0, 600.0, h0=h0)
+        run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 600.0, 600.0, h0=h0)
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"K": 0.0}, {"rain_mm_hr": -1.0}, {"cfl": 0.0}, {"cfl": 1.5}]
+    "kwargs",
+    [{"K": 0.0}, {"rain_mm_hr": -1.0}, {"cfl": 0.0}, {"cfl": 1.5}, {"rain_ramp_s": -1.0}],
 )
 def test_hydro_config_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
@@ -241,7 +262,7 @@ def test_hydro_config_rejects_invalid(kwargs):
 
 def test_run_rejects_bad_schedule(dry_start_run):
     problem, config, _ = dry_start_run
-    rain = UniformRain(config.rain_mm_hr)
+    rain = UniformRain(config.rain_mm_hr, config.rain_ramp_s)
     with pytest.raises(ValueError):
         run(problem, config, rain, 600.0, 0.0)
     with pytest.raises(ValueError):
