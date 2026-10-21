@@ -8,7 +8,8 @@ The prognostic variable is depth h; eta = z + h is derived each substep and flux
 use eta differences (the DECISIONS #2 "eta formulation"). Chosen over storing eta
 (decided in build step 4): storing eta loses increments below ulp(eta) ~ 1e-13 m at
 eta ~ 1 km, a mass error that *accumulates* with step count (~6e-12 relative per
-hour measured), whereas storing h conserves mass to ~1e-15 and only costs
+hour measured), whereas storing h conserves mass to ~1e-14 per ~1k substeps
+(still growing slowly with step count: ~2e-13 after ~9k) and only costs
 flatness: z + h rounds to within ~1 ulp of a flat eta, so a lake at rest carries
 spurious flux ~ w K ulp(eta) that is bounded, not accumulating. (A lake at
 eta = 0 is still bit-exact: z + (-z) == 0.) Dirichlet (ocean) vertices keep
@@ -27,10 +28,15 @@ import numpy as np
 
 from hydrosim.config import HydroConfig
 from hydrosim.hydro.conductance import edge_conductance
-from hydrosim.hydro.partition import PartitionState
+from hydrosim.hydro.partition import (
+    PartitionState,
+    active_edges,
+    csr_rows,
+    partition_key,
+)
 from hydrosim.hydro.rain import Rain
 from hydrosim.mesh.state import MeshState
-from hydrosim.terrain.state import TerrainState
+from hydrosim.terrain.state import TerrainState, terrain_key
 
 
 @dataclass(frozen=True)
@@ -75,9 +81,11 @@ class Problem:
     ) -> "Problem":
         """Build from raw arrays (used directly by hand-built test systems). The
         active set and edge mask are derived from `dirichlet` with the Tier C rule
-        (an entry is active if either endpoint is non-Dirichlet)."""
-        rows = np.repeat(np.arange(len(z)), np.diff(indptr))
+        (partition.active_edges). Raises ValueError if A is not finite and positive
+        on every active vertex (the solver divides by it)."""
+        rows = csr_rows(indptr)
         active = ~dirichlet
+        _check_active_areas(A, active)
         return cls(
             points=points,
             z=z,
@@ -88,7 +96,7 @@ class Problem:
             w=w,
             dirichlet=dirichlet,
             active_idx=np.flatnonzero(active),
-            edge_mask=active[rows] | active[indices],
+            edge_mask=active_edges(dirichlet, rows, indices),
             sea_level=sea_level,
         )
 
@@ -96,21 +104,34 @@ class Problem:
     def from_tiers(
         cls, mesh: MeshState, terrain: TerrainState, partition: PartitionState
     ) -> "Problem":
-        """Assemble from the Tier A/B/C artifacts, reusing Tier C's masks as-is."""
+        """Assemble from the Tier A/B/C artifacts, reusing Tier C's masks as-is.
+        Raises ValueError if the three weren't built on each other (equal-N
+        mismatches would otherwise pair one terrain's z with another's ocean)."""
+        if terrain.key != terrain_key(mesh, terrain.config):
+            raise ValueError("terrain was not built on this mesh (terrain key mismatch)")
+        if partition.key != partition_key(terrain, partition.config):
+            raise ValueError("partition was not built on this terrain (key mismatch)")
         indptr, indices = mesh.csr_pattern
+        _check_active_areas(mesh.A, ~partition.dirichlet)
         return cls(
             points=mesh.points,
             z=terrain.z,
             A=mesh.A,
             indptr=indptr,
             indices=indices,
-            rows=np.repeat(np.arange(len(terrain.z)), np.diff(indptr)),
+            rows=csr_rows(indptr),
             w=mesh.w,
             dirichlet=partition.dirichlet,
             active_idx=partition.active_idx,
             edge_mask=partition.active_edge_mask,
             sea_level=partition.config.sea_level,
         )
+
+
+def _check_active_areas(A: np.ndarray, active: np.ndarray) -> None:
+    a = A[active]
+    if not (np.all(np.isfinite(a)) and np.all(a > 0.0)):
+        raise ValueError("A must be finite and > 0 on every active vertex")
 
 
 @dataclass(frozen=True)
@@ -200,7 +221,9 @@ def step(
     alpha_i = min(1, h_i A_i / (dt O_i)), and every entry uses its *donor's* alpha,
     so (i, j) and (j, i) carry equal and opposite flux and mass is conserved to
     roundoff. Hence h_new >= 0 up to roundoff (not clamped: clamping would break
-    exact conservation).
+    exact conservation) -- *provided rain_rate >= 0*: rain is added after the
+    limiter, so a future negative sink (DECISIONS #5 hook) must be folded into
+    `available` or a dry cell goes negative.
     """
     rows, cols = problem.rows, problem.indices
     n = len(eta)
@@ -255,11 +278,23 @@ def run(
     shortened so frames land exactly on k * frame_interval. t_end is rounded up to a
     whole number of frames.
     """
+    if not (frame_interval > 0.0 and t_end >= 0.0):
+        raise ValueError(
+            f"need frame_interval > 0 and t_end >= 0, got {frame_interval}, {t_end}"
+        )
     act = problem.active_idx
     x, y = problem.points[act, 0], problem.points[act, 1]
     rain.prepare(x, y, problem.z[act], problem.A[act])
 
     h_state = initial_h(problem) if h0 is None else np.array(h0, dtype=float)
+    if h_state.shape != problem.z.shape or np.any(h_state < 0.0):
+        raise ValueError("h0 must have shape (N,) (full mesh) and be >= 0")
+    # Dirichlet h must stay sea_level - z: eta is pinned regardless, but gating reads
+    # h, so e.g. a zeroed ocean would silently stop donating.
+    if not np.allclose(
+        h_state[problem.dirichlet], (problem.sea_level - problem.z)[problem.dirichlet]
+    ):
+        raise ValueError("h0 on Dirichlet vertices must equal sea_level - z")
     n_frames = int(np.ceil(t_end / frame_interval - 1e-9)) + 1
 
     t_arr = np.arange(n_frames) * frame_interval

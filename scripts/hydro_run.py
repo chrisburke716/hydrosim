@@ -41,16 +41,22 @@ LOG_DEPTH_CLIM = (-7.0, 1.0)
 
 
 def mass_error(res: RunResult) -> np.ndarray:
-    """|storage change - (in - out)| / in, per frame (frame 0 -> 0)."""
+    """|storage change - (in - out)| / scale per frame, scale = max(in, initial
+    storage) so a no-rain run (e.g. draining a wet start) still reports errors;
+    NaN where both are 0."""
     balance = (res.storage - res.storage[0]) - (res.cum_in - res.cum_out)
+    scale = np.maximum(res.cum_in, res.storage[0])
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(res.cum_in > 0, np.abs(balance) / res.cum_in, 0.0)
+        return np.where(scale > 0, np.abs(balance) / scale, np.nan)
 
 
 def save_snapshots(mesh: MeshState, res: RunResult, out_dir: Path) -> None:
     """Top-view log-depth renders at ~4 evenly spaced frames after t = 0."""
     out_dir.mkdir(parents=True, exist_ok=True)
     surface = to_pyvista(mesh.points, mesh.delaunay)
+    if len(res.t) < 2:
+        print("Only one frame (t = 0); no snapshots written.")
+        return
     frames = np.unique(np.linspace(1, len(res.t) - 1, 4).round().astype(int))
     for k in frames:
         log_h = np.full(len(mesh.points), np.nan)  # NaN = ocean (Dirichlet)
@@ -88,7 +94,7 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[0].legend()
     axes[1].plot(t_hr, res.storage)
     axes[1].set_ylabel("storage (m³)")
-    axes[2].semilogy(t_hr[1:], np.maximum(mass_error(res)[1:], 1e-18))
+    axes[2].semilogy(t_hr[1:], np.maximum(np.nan_to_num(mass_error(res)[1:]), 1e-18))
     axes[2].set_ylabel("rel. mass error")
     finite = np.where(np.isfinite(res.dt_bound_min), res.dt_bound_min, np.nan)
     axes[3].plot(t_hr[1:], finite[1:], label="min stability bound")
@@ -150,8 +156,9 @@ def main() -> None:
         f"min dt bound={np.nanmin(res.dt_bound_min):.3g} s  "
         f"max dt taken={np.nanmax(res.max_dt):.3g} s\n"
         f"wall={wall:.2f} s  per-step={1e3 * wall / max(steps, 1):.3f} ms  "
-        f"out/in={res.cum_out[-1] / res.cum_in[-1]:.4f}  "
-        f"max rel mass err={mass_error(res).max():.2e}  min h={res.h.min():.2e} m"
+        f"out/in={res.cum_out[-1] / res.cum_in[-1] if res.cum_in[-1] else float('nan'):.4f}  "
+        f"max rel mass err={np.nanmax(mass_error(res), initial=0.0):.2e}  "
+        f"min h={res.h.min():.2e} m"
     )
 
     if args.snapshots:

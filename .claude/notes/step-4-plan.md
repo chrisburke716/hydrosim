@@ -85,7 +85,7 @@ in `__post_init__`:
   and g(t) = 1. Pulse and piecewise g(t) are deferred.
 
 **`hydrosim/hydro/conductance.py`**:
-- `edge_conductance(eta, z, rows, indices, edge_mask, K) -> (nnz,)`: the constant K with
+- `edge_conductance(eta, h, rows, indices, edge_mask, K) -> (nnz,)`: the constant K with
   upwind dry gating described above.
 - Step 5 rewrites this function's body for Manning.
 
@@ -152,7 +152,8 @@ on two active cells plus one Dirichlet cell. The expected values are worked out 
 - **Dry gating:** if the donor is dry (h0 = 0), the flux is 0.
 - **Limiter:** with h0 = 0.1 and dt = 1, O = 40 m³/s against 10 m³/s available, so α = 0.25.
   Cell 0 then ends at exactly h = 0, and η1 rises by 0.2.
-- **`stable_dt`:** 0.5 · min(100/20, 50/20) = 1.25.
+- **`stable_dt`:** 0.5 · min(100/20, 50/40) = 0.625. Cell 1's row also contains the wet edge
+  to the Dirichlet vertex. This was corrected in review; the plan originally said 1.25.
 - **Rain conversion:** 3.6 mm/hr = 1e-6 m/s.
 
 **Tier 3, contract:**

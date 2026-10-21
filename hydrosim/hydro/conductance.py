@@ -19,9 +19,12 @@ def edge_conductance(
 
     K where the entry is in `edge_mask` (Tier C active edges) and its *donor* - the
     higher-eta endpoint - is wet (h > 0); 0 otherwise, so a dry vertex
-    can receive but never donate (DECISIONS #2 upwinding). Ties (eta equal) carry no
-    flux whatever K is; the row endpoint is taken as donor then. Symmetric: entries
-    (i, j) and (j, i) pick the same donor, hence the same K.
+    can receive but never donate (DECISIONS #2 upwinding). Entries (i, j) and
+    (j, i) pick the same donor, hence the same K -- except on exact ties (eta
+    equal), where each direction takes its own row endpoint as donor, so K_ij != K_ji
+    when one end is wet and the other dry. The flux there is exactly zero whatever K
+    is, but stable_dt's row sums do see the asymmetry. Step 5 note: Manning K peaks
+    as S -> 0, i.e. at ties, so break ties symmetrically (e.g. by index) there.
     """
     eta_row, eta_col = eta[rows], eta[indices]
     donor = np.where(eta_row >= eta_col, rows, indices)

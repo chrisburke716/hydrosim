@@ -60,6 +60,21 @@ def ocean_mask(
     return np.isin(full_labels, seed_labels)
 
 
+def csr_rows(indptr: np.ndarray) -> np.ndarray:
+    """Row index of every CSR entry, so entry e is the directed pair
+    (rows[e], indices[e])."""
+    return np.repeat(np.arange(len(indptr) - 1), np.diff(indptr))
+
+
+def active_edges(
+    dirichlet: np.ndarray, rows: np.ndarray, indices: np.ndarray
+) -> np.ndarray:
+    """The Tier C active-edge rule (DECISIONS #4): an entry is active iff at least
+    one endpoint is non-Dirichlet. Single source of truth, shared with Tier D."""
+    active = ~dirichlet
+    return active[rows] | active[indices]
+
+
 @dataclass(frozen=True)
 class PartitionState:
     """The single Tier C artifact (docs/HYDROSIM_PLAN.md #3).
@@ -138,8 +153,7 @@ def build_partition(
     full_to_active = np.full(len(z), -1, dtype=np.int64)
     full_to_active[active_idx] = np.arange(active_idx.size)
 
-    rows = np.repeat(np.arange(len(z)), np.diff(indptr))
-    active_edge_mask = active[rows] | active[indices]
+    active_edge_mask = active_edges(dirichlet, csr_rows(indptr), indices)
 
     return PartitionState(
         dirichlet=dirichlet,

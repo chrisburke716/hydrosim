@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +8,7 @@ from hydrosim.config import HydroConfig, PartitionConfig, TerrainConfig
 from hydrosim.hydro.conductance import edge_conductance
 from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
-from hydrosim.hydro.stepper import Problem, free_surface, run, stable_dt, step
+from hydrosim.hydro.stepper import Problem, free_surface, initial_h, run, stable_dt, step
 from hydrosim.terrain.state import build_terrain
 
 
@@ -37,10 +38,12 @@ def _step(problem, h, K, rain, dt):
 
 @pytest.fixture(scope="module")
 def dry_start_run(mesh, tmp_path_factory):
-    """cone_pit, dry start, 50 mm/hr for 1 hour. K = 50 keeps dt ~ 6 s on the
-    r = 50 m mesh, so this is ~600 substeps; runoff reaches the coast well within."""
-    import os
-
+    """cone_pit, dry start, 50 mm/hr for 1 hour in 10-minute frames. K = 50 gives a
+    diffusive bound of ~7.3 s on the r = 50 m mesh: 416 substeps, the first being a
+    single 600 s rain-only step (the island starts dry, so nothing conducts yet).
+    Runoff reaches the coast well within the hour. Built in its own temp CWD for
+    the same reason as conftest's meshes (module fixtures run before the autouse
+    chdir)."""
     previous = os.getcwd()
     os.chdir(tmp_path_factory.mktemp("terrain_cache"))
     try:
@@ -197,17 +200,35 @@ def test_positivity(dry_start_run):
 
 
 def test_frames_on_schedule(dry_start_run):
-    _, _, res = dry_start_run
+    """Simulated time really reaches each frame: with constant uniform rain the
+    integrated inflow must be exactly R0 * sum(A) * t[k] (res.t alone is just
+    np.arange and can't show a loop that skips time)."""
+    problem, config, res = dry_start_run
     np.testing.assert_array_equal(res.t, np.arange(len(res.t)) * 600.0)
     assert np.nanmax(res.max_dt) <= 600.0
-    assert np.all(np.diff(res.n_steps) > 0)
+    expected_in = (
+        mm_per_hr_to_m_per_s(config.rain_mm_hr)
+        * problem.A[problem.active_idx].sum()
+        * res.t
+    )
+    np.testing.assert_allclose(res.cum_in, expected_in, rtol=1e-12)
 
 
-def test_run_is_deterministic(mesh, dry_start_run):
+def test_run_is_deterministic(dry_start_run):
     problem, config, res = dry_start_run
     again = run(problem, config, UniformRain(config.rain_mm_hr), 3600.0, 600.0)
     np.testing.assert_array_equal(again.h, res.h)
     np.testing.assert_array_equal(again.storage, res.storage)
+
+
+def test_run_rejects_dry_ocean_h0(dry_start_run):
+    """h0 must keep Dirichlet cells at sea_level - z; a dry ocean would silently stop
+    donating (gating) while eta is still pinned."""
+    problem, config, _ = dry_start_run
+    h0 = initial_h(problem)
+    h0[problem.dirichlet] = 0.0
+    with pytest.raises(ValueError, match="Dirichlet"):
+        run(problem, config, UniformRain(config.rain_mm_hr), 600.0, 600.0, h0=h0)
 
 
 @pytest.mark.parametrize(
@@ -216,3 +237,32 @@ def test_run_is_deterministic(mesh, dry_start_run):
 def test_hydro_config_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         HydroConfig(**kwargs)
+
+
+def test_run_rejects_bad_schedule(dry_start_run):
+    problem, config, _ = dry_start_run
+    rain = UniformRain(config.rain_mm_hr)
+    with pytest.raises(ValueError):
+        run(problem, config, rain, 600.0, 0.0)
+    with pytest.raises(ValueError):
+        run(problem, config, rain, -1.0, 600.0)
+
+
+def test_problem_rejects_nan_area_on_active():
+    """from_arrays enforces the finite-A contract (else stable_dt -> NaN and the run
+    would silently stop advancing)."""
+    p = _chain_problem()
+    with pytest.raises(ValueError, match="finite"):
+        Problem.from_arrays(
+            p.points, p.z, np.array([100.0, np.nan, np.nan]), p.indptr, p.indices,
+            p.w, p.dirichlet, p.sea_level,
+        )
+
+
+def test_from_tiers_rejects_mismatched_partition(mesh):
+    """A partition from another terrain (same N) must not silently pair up."""
+    terrain_a = build_terrain(mesh, TerrainConfig(generator="cone_pit"))
+    terrain_b = build_terrain(mesh, TerrainConfig(generator="cone"))
+    partition_a = build_partition(mesh, terrain_a, PartitionConfig())
+    with pytest.raises(ValueError, match="partition was not built"):
+        Problem.from_tiers(mesh, terrain_b, partition_a)
