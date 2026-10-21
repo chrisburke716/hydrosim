@@ -38,6 +38,13 @@ stays a per-edge array recomputed each step, so Step 5 replaces the body of one 
 >    `np.bincount` over the CSR entries, instead of the matvec `C @ η − rowsum(C)·η`. The matvec
 >    rounds Σcη and (Σc)·η differently, so it is not zero on a flat surface. The pattern is still
 >    Tier A's and is never rebuilt; there is just no `csr_matrix` object.
+> 3. **Rain onset ramp, added after code review** (user decision). `HydroConfig.rain_ramp_s`
+>    defaults to 600 s and gives g(t) = min(1, t/t_ramp), with `Rain.dt_cap` = t_ramp/10 during
+>    the ramp (DECISIONS §3/§5).
+>    - Without it, a dry start's infinite diffusive bound made the first substep span the whole
+>      first frame.
+>    - This supersedes "pulse and piecewise g(t), and the t_ramp bound" in Out of scope below for
+>      the ramp. Pulse decay and piecewise g(t) are still deferred.
 
 - **The prognostic variable is η, not h.** The update is `η_i += dt · (net_i / A_i + rain_i)`,
   and z is fixed, so this is the same equation as §2.
