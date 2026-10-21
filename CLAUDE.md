@@ -15,6 +15,7 @@ uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
+uv run python scripts/hydro_run.py             # Tier D QA run: dry-start rain, stats + depth snapshots/timeseries (see --help)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -75,7 +76,9 @@ break. Skip comments that just restate the code.
 `./cache/terrain/`, relative to the working directory, not the repo root — run commands from
 repo root (per `## Commands` above) or the cache will land somewhere unexpected. Tests that
 must not touch the repo cache need to chdir *before* building, including in module-scoped
-fixtures (which run before function-scoped ones).
+fixtures (which run before function-scoped ones). Shared test meshes live in
+`tests/conftest.py` as session-scoped fixtures that already do this — reuse them rather
+than building new meshes per test file.
 
 **Cache keys see config, not code.** A tier's key hashes its config fields plus explicit
 constants (`_POISSON_K` in `mesh/state.py`, `_TERRAIN_CODE_VERSION` in `terrain/state.py`,
