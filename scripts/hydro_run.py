@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tier D QA run (build step 4): rain on a dry island, constant-K diffusive wave.
+"""Tier D QA run (build steps 4-5): rain on a dry island, Manning-K diffusive wave.
 
 Builds mesh -> terrain -> partition (cached Tier A/B path), runs the stepper from a
 dry start, and prints run statistics (wall time, substeps, dt range, per-step cost,
-final mass-balance error). Optionally writes:
+diffusive and advective bounds, final mass-balance error). Optionally writes:
 
 - --snapshots DIR: top-view PNGs of water depth at ~4 frames (log colour scale;
   dry cells tan, ocean navy).
@@ -35,8 +35,8 @@ from hydrosim.terrain.state import build_terrain
 
 CONFIG_CLASSES = (TerrainConfig, PartitionConfig, HydroConfig)
 # Log10 depth colour range (m): 1e-7 m .. 10 m. Shallower (incl. exactly dry) is
-# drawn tan; constant-K sheet flow leaves ~1e-6 m films on steep upper slopes, so a
-# 0.1 mm floor would misleadingly paint them as dry.
+# drawn tan; thin films on steep upper slopes (~1e-6 m under step 4's constant K)
+# would be misleadingly painted dry by a 0.1 mm floor.
 LOG_DEPTH_CLIM = (-7.0, 1.0)
 
 
@@ -97,7 +97,9 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[2].semilogy(t_hr[1:], np.maximum(np.nan_to_num(mass_error(res)[1:]), 1e-18))
     axes[2].set_ylabel("rel. mass error")
     finite = np.where(np.isfinite(res.dt_bound_min), res.dt_bound_min, np.nan)
-    axes[3].plot(t_hr[1:], finite[1:], label="min stability bound")
+    adv = np.where(np.isfinite(res.adv_bound_min), res.adv_bound_min, np.nan)
+    axes[3].plot(t_hr[1:], finite[1:], label="min diffusive bound")
+    axes[3].plot(t_hr[1:], adv[1:], label="min advective bound")
     axes[3].plot(t_hr[1:], res.max_dt[1:], label="max dt taken")
     axes[3].set_yscale("log")
     axes[3].set_ylabel("dt (s)")
@@ -111,7 +113,7 @@ def save_timeseries(res: RunResult, path: str) -> None:
 
 def main() -> None:
     """Parse args, build tiers, run, print stats, write optional outputs."""
-    parser = argparse.ArgumentParser(description="Tier D diffusive-wave QA run")
+    parser = argparse.ArgumentParser(description="Tier D Manning diffusive-wave QA run")
     parser.add_argument("--seed", type=int, default=0, help="mesh seed")
     parser.add_argument("--r", type=float, default=300.0)
     parser.add_argument("--R", type=float, default=25_000.0)
@@ -153,7 +155,8 @@ def main() -> None:
     print(
         f"N={len(mesh.points)} active={partition.active_idx.size}  "
         f"t_end={res.t[-1] / 3600:.2f} h  substeps={steps}  "
-        f"min dt bound={np.nanmin(res.dt_bound_min):.3g} s  "
+        f"min diffusive bound={np.nanmin(res.dt_bound_min):.3g} s  "
+        f"min advective bound={np.nanmin(res.adv_bound_min):.3g} s  "
         f"max dt taken={np.nanmax(res.max_dt):.3g} s\n"
         f"wall={wall:.2f} s  per-step={1e3 * wall / max(steps, 1):.3f} ms  "
         f"out/in={res.cum_out[-1] / res.cum_in[-1] if res.cum_in[-1] else float('nan'):.4f}  "

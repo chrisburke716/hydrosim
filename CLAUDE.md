@@ -15,7 +15,7 @@ uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
-uv run python scripts/hydro_run.py             # Tier D QA run: dry-start rain, stats + depth snapshots/timeseries (see --help)
+uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries (see --help)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
