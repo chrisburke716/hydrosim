@@ -1,4 +1,7 @@
+import math
 from dataclasses import dataclass
+
+FLOOR_MODES = ("none", "hard", "ramp")
 
 
 @dataclass(frozen=True)
@@ -78,8 +81,15 @@ class PartitionConfig:
 class HydroConfig:
     """Tier D (solve) parameters for the diffusive-wave loop (DECISIONS #2/#3/#5).
 
-    K: edge conductance (m^2/s), constant for build step 4 apart from upwind dry
-        gating (hydro.conductance); step 5 replaces it with Manning K(h, S) + K_max.
+    manning_n: Manning roughness n (s m^-1/3), uniform (DECISIONS #2).
+    K_max: hard cap on the Manning edge conductance (m^2/s). Sets the diffusive dt
+        over lakes (S -> 0) and the lake tilt ~ q L / K_max. Provisional; swept
+        750 -> 50,000 (DECISIONS #9). Must be finite: uncapped K diverges as S -> 0.
+    floor_mode: depth floor applied to the upwind depth before the Manning power
+        (hydro.conductance.apply_floor): "none" (debug baseline), "hard" (K = 0
+        until h_up > h_min; expected to show a "shell" artifact) or "ramp" (smooth
+        taper h * smoothstep(h / h_min)).
+    h_min: floor depth scale (m); unused when floor_mode = "none".
     rain_mm_hr: R0, the domain-mean rain rate (mm/hr; converted to m/s once, at the
         Rain boundary). Reference: ~1 moderate, ~10 heavy, ~50 extreme.
     cfl: safety factor c on the explicit diffusive bound dt <= c min_i A_i / sum_j
@@ -90,14 +100,23 @@ class HydroConfig:
         so the diffusive bound is infinite). 0 = sharp onset, no cap.
     """
 
-    K: float = 5000.0
+    manning_n: float = 0.035
+    K_max: float = 5000.0
+    floor_mode: str = "ramp"
+    h_min: float = 1e-3
     rain_mm_hr: float = 10.0
     cfl: float = 0.5
     rain_ramp_s: float = 600.0
 
     def __post_init__(self) -> None:
-        if self.K <= 0.0:
-            raise ValueError(f"K must be > 0, got {self.K}")
+        if self.manning_n <= 0.0:
+            raise ValueError(f"manning_n must be > 0, got {self.manning_n}")
+        if not (0.0 < self.K_max < math.inf):
+            raise ValueError(f"K_max must be finite and > 0, got {self.K_max}")
+        if self.floor_mode not in FLOOR_MODES:
+            raise ValueError(f"floor_mode must be one of {FLOOR_MODES}, got {self.floor_mode!r}")
+        if self.floor_mode != "none" and not self.h_min > 0.0:
+            raise ValueError(f"h_min must be > 0 for floor_mode {self.floor_mode!r}, got {self.h_min}")
         if self.rain_mm_hr < 0.0:
             raise ValueError(f"rain_mm_hr must be >= 0, got {self.rain_mm_hr}")
         if not 0.0 < self.cfl <= 1.0:

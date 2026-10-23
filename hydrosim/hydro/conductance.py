@@ -1,10 +1,57 @@
-"""Per-edge conductance K_ij (docs/HYDROSIM_DECISIONS.md #2).
+"""Per-edge Manning conductance K_ij (docs/HYDROSIM_DECISIONS.md #2).
 
-Build step 4: constant K with upwind dry gating. Step 5 replaces the body of
-edge_conductance with Manning K(h_up, S), floor modes and the K_max cap; the
-signature (eta and h in, one K per CSR entry out) is the seam the stepper relies on.
+Manning's q = h^(5/3) sqrt(S) / n written as q = K S, so
+
+    K = min( h_f^(5/3) / (n sqrt(max(S, eps))),  K_max ),    S = |eta_i - eta_j| / d_ij
+
+with h_f = apply_floor(h_up) and h_up the depth at the upwind (higher-eta) end.
+Note the 1/sqrt(S): K shrinks with slope and diverges over flat lakes, which is what
+K_max is for. The signature (eta and h in, one value per CSR entry out) is the seam
+the stepper relies on.
 """
+from dataclasses import dataclass
+
 import numpy as np
+
+from hydrosim.config import HydroConfig
+
+# Floor on S solely to avoid 0 division at ties; the K_max cap makes the value
+# irrelevant (1/sqrt(1e-12) = 1e6 saturates the cap for any h_f above ~1e-5 m).
+_S_EPS = 1e-12
+
+
+@dataclass(frozen=True)
+class EdgeFlow:
+    """Per directed CSR entry (rows[e], indices[e]), both (nnz,):
+
+    K: conductance (m^2/s), capped, 0 off the active-edge mask or where the floored
+        upwind depth is 0. K[e] equals K at the transposed entry bit-exactly.
+    v: uncapped Manning velocity h_f^(2/3) sqrt(S) / n (m/s) for the advective dt
+        bound (DECISIONS #3), 0 wherever K is. Conservative under the cap: the
+        velocity actually carried, K S / h_f, is <= v.
+    """
+
+    K: np.ndarray
+    v: np.ndarray
+
+
+def apply_floor(h: np.ndarray, h_min: float, mode: str) -> np.ndarray:
+    """Minimum-depth floor on the upwind depth (DECISIONS #2), a numerical safeguard:
+
+    none: h unchanged.
+    hard: h where h > h_min, else 0.
+    ramp: h * smoothstep(h / h_min), smoothstep(x) = x^2 (3 - 2x) clipped to [0, 1];
+        equals h for h >= h_min and ~3 h^3 / h_min^2 as h -> 0.
+    All modes map 0 to 0, so a dry donor never conducts.
+    """
+    if mode == "none":
+        return h
+    if mode == "hard":
+        return np.where(h > h_min, h, 0.0)
+    if mode == "ramp":
+        x = np.clip(h / h_min, 0.0, 1.0)
+        return h * (x * x * (3.0 - 2.0 * x))
+    raise ValueError(f"unknown floor mode {mode!r}")
 
 
 def edge_conductance(
@@ -12,23 +59,33 @@ def edge_conductance(
     h: np.ndarray,
     rows: np.ndarray,
     indices: np.ndarray,
+    d: np.ndarray,
     edge_mask: np.ndarray,
-    K: float,
-) -> np.ndarray:
-    """K_ij (m^2/s) for every directed CSR entry (rows[e], indices[e]).
+    config: HydroConfig,
+) -> EdgeFlow:
+    """Manning K and velocity for every directed CSR entry.
 
-    K where the entry is in `edge_mask` (Tier C active edges) and its *donor* - the
-    higher-eta endpoint - is wet (h > 0); 0 otherwise, so a dry vertex
-    can receive but never donate (DECISIONS #2 upwinding). Entries (i, j) and
-    (j, i) pick the same donor, hence the same K -- except on exact ties (eta
-    equal), where each direction takes its own row endpoint as donor, so K_ij != K_ji
-    when one end is wet and the other dry. The flux there is exactly zero whatever K
-    is, but stable_dt's row sums do see the asymmetry. Step 5 note: Manning K peaks
-    as S -> 0, i.e. at ties, so break ties symmetrically (e.g. by index) there.
+    eta, h: (N,) free surface and depth (m). d: (nnz,) edge length (m), > 0 on
+    masked-in entries. Upwinding: h_up is the depth of the higher-eta endpoint, so
+    a dry vertex can receive but never donate. On an exact tie h_up = max(h_i, h_j),
+    a rule that doesn't depend on entry direction, so every input to K is symmetric
+    under (i, j) -> (j, i) and K_ij == K_ji bit-exactly (antisymmetric flux; and
+    stable_dt sees one stiffness per edge -- ties are where K peaks at K_max).
     """
     eta_row, eta_col = eta[rows], eta[indices]
-    donor = np.where(eta_row >= eta_col, rows, indices)
-    # On a tie the two directions would pick different donors; harmless, as the flux
-    # w K (eta_j - eta_i) is exactly zero for equal eta regardless of K.
-    wet = h[donor] > 0.0
-    return np.where(edge_mask & wet, K, 0.0)
+    h_row, h_col = h[rows], h[indices]
+    h_up = np.where(
+        eta_row > eta_col, h_row, np.where(eta_row < eta_col, h_col, np.maximum(h_row, h_col))
+    )
+    h_f = np.where(edge_mask, apply_floor(h_up, config.h_min, config.floor_mode), 0.0)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        S = np.abs(eta_row - eta_col) / d
+    S = np.where(edge_mask, S, 0.0)  # off-mask d may be anything; K is 0 there anyway
+    root_s = np.sqrt(np.maximum(S, _S_EPS))
+    # h_f^(5/3) = h_f * h_f^(2/3): one fractional power serves both K and v.
+    h23 = np.cbrt(h_f * h_f)
+    K = np.minimum(h_f * h23 / (config.manning_n * root_s), config.K_max)
+    v = h23 * np.sqrt(S) / config.manning_n
+    wet = h_f > 0.0
+    return EdgeFlow(K=np.where(wet, K, 0.0), v=np.where(wet, v, 0.0))
