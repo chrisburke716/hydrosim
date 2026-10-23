@@ -8,7 +8,15 @@ from hydrosim.config import HydroConfig, PartitionConfig, TerrainConfig
 from hydrosim.hydro.conductance import edge_conductance
 from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
-from hydrosim.hydro.stepper import Problem, free_surface, initial_h, run, stable_dt, step
+from hydrosim.hydro.stepper import (
+    Problem,
+    advective_dt,
+    free_surface,
+    initial_h,
+    run,
+    stable_dt,
+    step,
+)
 from hydrosim.terrain.state import build_terrain
 
 
@@ -24,24 +32,38 @@ def _cone_pit_problem(mesh) -> Problem:
     return Problem.from_tiers(mesh, terrain, partition)
 
 
-def _k_edge(problem: Problem, h: np.ndarray, K: float) -> np.ndarray:
-    return edge_conductance(
-        free_surface(problem, h), h, problem.rows, problem.indices, problem.edge_mask, K
+def _k_edge(problem: Problem, h: np.ndarray, config: HydroConfig) -> np.ndarray:
+    """Manning K per CSR entry at depth h."""
+    flow = edge_conductance(
+        free_surface(problem, h), h, problem.rows, problem.indices, problem.d,
+        problem.edge_mask, config,
     )
+    return flow.K
 
 
-def _step(problem, h, K, rain, dt):
-    """One substep from depth h with constant K (the run() inner loop, unrolled)."""
+def _step(problem, h, K_edge, rain, dt):
+    """One substep from depth h with the given per-entry K (the run() inner loop,
+    unrolled)."""
     eta = free_surface(problem, h)
-    return step(problem, h, eta, _k_edge(problem, h, K), rain, dt)
+    return step(problem, h, eta, K_edge, rain, dt)
+
+
+def _transpose(problem: Problem) -> np.ndarray:
+    """Permutation t with entry t[e] = (indices[e], rows[e]), the reverse of e."""
+    n = len(problem.z)
+    key = problem.rows.astype(np.int64) * n + problem.indices
+    rev = problem.indices.astype(np.int64) * n + problem.rows
+    order = np.argsort(key)
+    return order[np.searchsorted(key[order], rev)]
 
 
 @pytest.fixture(scope="module")
 def dry_start_run(mesh, tmp_path_factory):
     """cone_pit, dry start, 50 mm/hr (default 600 s onset ramp) for 1 hour in
-    10-minute frames. K = 50 gives a diffusive bound of ~7.3 s on the r = 50 m mesh;
-    the ramp's t_ramp/10 = 60 s cap bounds the first, all-dry substeps (whose
-    diffusive bound is infinite). Runoff reaches the coast well within the hour. Built in its own temp CWD for
+    10-minute frames, Manning K with a low K_max = 50 so the pit lake doesn't make
+    the test slow; the ramp's t_ramp/10 = 60 s cap bounds the first, all-dry
+    substeps (whose bounds are infinite). Runoff reaches the coast well within the
+    hour. Built in its own temp CWD for
     the same reason as conftest's meshes (module fixtures run before the autouse
     chdir)."""
     previous = os.getcwd()
@@ -50,7 +72,7 @@ def dry_start_run(mesh, tmp_path_factory):
         problem = _cone_pit_problem(mesh)
     finally:
         os.chdir(previous)
-    config = HydroConfig(K=50.0, rain_mm_hr=50.0)
+    config = HydroConfig(K_max=50.0, rain_mm_hr=50.0)
     result = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     return problem, config, result
 
@@ -85,11 +107,13 @@ def test_well_balanced_lake_at_rest(fine_mesh):
     h[lake] = -terrain.z[lake]
     np.testing.assert_array_equal(free_surface(problem, h)[lake], 0.0)
     zero_rain = np.zeros(problem.active_idx.size)
+    config = HydroConfig()
 
     for _ in range(100):
-        dt = stable_dt(problem, _k_edge(problem, h, 5000.0), 0.5)
-        assert np.isfinite(dt)  # the lake conducts internally
-        h_new, fluxes = _step(problem, h, 5000.0, zero_rain, dt)
+        K_edge = _k_edge(problem, h, config)
+        assert K_edge.max() == config.K_max  # flat lake, S = 0: K saturates the cap
+        dt = stable_dt(problem, K_edge, 0.5)
+        h_new, fluxes = _step(problem, h, K_edge, zero_rain, dt)
         np.testing.assert_array_equal(h_new, h)
         assert fluxes.Q_out == 0.0
         h = h_new
@@ -106,10 +130,10 @@ def test_well_balanced_flat_surface_fully_wet(mesh):
     act = problem.active_idx
     c = problem.z.max() + 10.123456789
     h = np.where(problem.dirichlet, problem.sea_level - problem.z, c - problem.z)
-    K = 5000.0
-    dt = stable_dt(problem, _k_edge(problem, h, K), 0.5)
+    K_edge = _k_edge(problem, h, HydroConfig())
+    dt = stable_dt(problem, K_edge, 0.5)
 
-    h_new, _ = _step(problem, h, K, np.zeros(act.size), dt)
+    h_new, _ = _step(problem, h, K_edge, np.zeros(act.size), dt)
 
     touches_ocean = np.zeros(len(h), dtype=bool)
     np.logical_or.at(touches_ocean, problem.rows, problem.dirichlet[problem.indices])
@@ -123,15 +147,17 @@ def test_well_balanced_flat_surface_fully_wet(mesh):
 
 # --- Tier 2: closed form on a hand-built 3-vertex chain ------------------------
 #
-# Vertices 0 - 1 - 2, w = 2 on both edges, K = 10, A = [100, 50, -] m^2. Vertex 2 is
-# Dirichlet with sea_level = 3 and bed -10, so with eta_1 = 3 the 1-2 edge is flat.
+# Vertices 0 - 1 - 2 at x = 0, 10, 20 m, w = 2 on both edges, A = [100, 50, -] m^2.
+# Vertex 2 is Dirichlet with sea_level = 3 and bed -10, so with eta_1 = 3 the 1-2
+# edge is flat. The stepper tests here feed step() a constant K = 10 on every edge
+# (Manning K's own closed forms are in test_conductance.py).
 
 
 def _chain_problem(z0: float = 0.0) -> Problem:
     indptr = np.array([0, 1, 3, 4])
     indices = np.array([1, 0, 2, 1])
     return Problem.from_arrays(
-        points=np.zeros((3, 2)),
+        points=np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
         z=np.array([z0, 0.0, -10.0]),
         A=np.array([100.0, 50.0, np.nan]),
         indptr=indptr,
@@ -142,6 +168,9 @@ def _chain_problem(z0: float = 0.0) -> Problem:
     )
 
 
+K_CHAIN = np.full(4, 10.0)
+
+
 def test_flux_direction_and_magnitude():
     """eta = [5, 3], both wet: d eta/dt = w K (eta_j - eta_i) / A_i
     = 2*10*(3-5)/100 = -0.4 on cell 0 and 2*10*(5-3)/50 = +0.8 on cell 1.
@@ -149,21 +178,11 @@ def test_flux_direction_and_magnitude():
     problem = _chain_problem()
     h = np.array([5.0, 3.0, 13.0])  # eta = [5, 3, 3]
     dt = 1e-3  # small enough that the limiter does not engage
-    h_new, fluxes = _step(problem, h, 10.0, np.zeros(2), dt)
+    h_new, fluxes = _step(problem, h, K_CHAIN, np.zeros(2), dt)
 
     np.testing.assert_allclose((h_new[:2] - h[:2]) / dt, [-0.4, 0.8])
     assert h_new[2] == 13.0
     assert fluxes.Q_out == 0.0 and fluxes.n_limited == 0
-
-
-def test_dry_donor_does_not_conduct():
-    """Cell 0 dry (eta = z = 5) above wet cell 1: it may not donate."""
-    problem = _chain_problem(z0=5.0)
-    h = np.array([0.0, 3.0, 13.0])  # eta = [5, 3, 3]
-
-    np.testing.assert_array_equal(_k_edge(problem, h, 10.0)[:2], 0.0)  # (0,1), (1,0)
-    h_new, _ = _step(problem, h, 10.0, np.zeros(2), 1.0)
-    np.testing.assert_array_equal(h_new, h)
 
 
 def test_positivity_limiter_closed_form():
@@ -172,7 +191,7 @@ def test_positivity_limiter_closed_form():
     cell 0 drops 10/100 = 0.1 (to exactly dry), cell 1 rises 10/50 = 0.2."""
     problem = _chain_problem(z0=4.9)
     h = np.array([0.1, 3.0, 13.0])  # eta = [5, 3, 3] (to roundoff)
-    h_new, fluxes = _step(problem, h, 10.0, np.zeros(2), 1.0)
+    h_new, fluxes = _step(problem, h, K_CHAIN, np.zeros(2), 1.0)
 
     np.testing.assert_allclose(h_new[0], 0.0, atol=1e-15)
     np.testing.assert_allclose(h_new[1], 3.2)
@@ -184,7 +203,16 @@ def test_stable_dt_closed_form():
     to 0 and to Dirichlet 2), so dt = 0.5 * min(100/20, 50/40) = 0.625."""
     problem = _chain_problem()
     h = np.array([5.0, 4.0, 13.0])  # eta = [5, 4, 3], all wet
-    assert stable_dt(problem, _k_edge(problem, h, 10.0), 0.5) == pytest.approx(0.625)
+    assert stable_dt(problem, K_CHAIN, 0.5) == pytest.approx(0.625)
+
+
+def test_advective_dt_closed_form():
+    """d = 10 m on every chain edge: v = [2.857..., 0, 1, 0] -> min d / v = 3.5 s
+    (from the faster edge); nothing flowing -> inf."""
+    problem = _chain_problem()
+    v = np.array([1.0 / 0.35, 0.0, 1.0, 0.0])
+    assert advective_dt(problem, v) == pytest.approx(3.5)
+    assert advective_dt(problem, np.zeros(4)) == np.inf
 
 
 def test_rain_unit_conversion():
@@ -253,11 +281,53 @@ def test_run_rejects_dry_ocean_h0(dry_start_run):
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{"K": 0.0}, {"rain_mm_hr": -1.0}, {"cfl": 0.0}, {"cfl": 1.5}, {"rain_ramp_s": -1.0}],
+    [
+        {"manning_n": 0.0},
+        {"K_max": 0.0},
+        {"K_max": np.inf},
+        {"floor_mode": "soft"},
+        {"h_min": 0.0},
+        {"rain_mm_hr": -1.0},
+        {"cfl": 0.0},
+        {"cfl": 1.5},
+        {"rain_ramp_s": -1.0},
+    ],
 )
 def test_hydro_config_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         HydroConfig(**kwargs)
+
+
+def test_hydro_config_h_min_unused_without_floor():
+    HydroConfig(floor_mode="none", h_min=0.0)
+
+
+def test_manning_k_symmetric_mid_run(dry_start_run):
+    """K_ij == K_ji bit-exactly on every entry -- what makes the flux antisymmetric
+    and stable_dt see one stiffness per edge. State: the run's last frame (all wet
+    by then), with every third active cell dried, the pit flooded flat to eta = 0
+    (wet-wet ties) and one wet/dry tie (eta_i == z_j, h_j = 0), where the
+    direction-dependent tie rule of build step 4 gave K_ij != K_ji."""
+    problem, config, res = dry_start_run
+    act = problem.active_idx
+    h = initial_h(problem)
+    h[act] = res.h[-1]
+    h[act[::3]] = 0.0
+    pit = ~problem.dirichlet & (problem.z < 0.0)
+    h[pit] = -problem.z[pit]
+    # A wet/dry tie on some active edge i -> j uphill.
+    z, rows, cols = problem.z, problem.rows, problem.indices
+    for e in np.flatnonzero(~problem.dirichlet[rows] & ~problem.dirichlet[cols] & ~pit[rows]):
+        i, j = rows[e], cols[e]
+        if z[j] > z[i] and z[i] + (z[j] - z[i]) == z[j]:
+            h[i], h[j] = z[j] - z[i], 0.0
+            break
+    else:
+        pytest.fail("no exactly representable wet/dry tie found")
+    K = _k_edge(problem, h, config)
+    assert K[e] > 0.0
+    assert K.max() == config.K_max and np.any((K > 0) & (K < config.K_max))
+    np.testing.assert_array_equal(K, K[_transpose(problem)])
 
 
 def test_run_rejects_bad_schedule(dry_start_run):
@@ -277,6 +347,14 @@ def test_problem_rejects_nan_area_on_active():
         Problem.from_arrays(
             p.points, p.z, np.array([100.0, np.nan, np.nan]), p.indptr, p.indices,
             p.w, p.dirichlet, p.sea_level,
+        )
+
+
+def test_problem_rejects_zero_length_active_edge():
+    p = _chain_problem()
+    with pytest.raises(ValueError, match="length"):
+        Problem.from_arrays(
+            np.zeros((3, 2)), p.z, p.A, p.indptr, p.indices, p.w, p.dirichlet, p.sea_level
         )
 
 

@@ -3,6 +3,7 @@
     eta_i = z_i + h_i
     d eta_i / dt = (1/A_i) sum_j w_ij K_ij (eta_j - eta_i) + rain_i      (active i)
 
+K_ij is the capped, floored Manning conductance (hydro.conductance, build step 5).
 Forward Euler, one global dt per substep, substeps landing exactly on frame times.
 The prognostic variable is depth h; eta = z + h is derived each substep and fluxes
 use eta differences (the DECISIONS #2 "eta formulation"). Chosen over storing eta
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydrosim.config import HydroConfig
-from hydrosim.hydro.conductance import edge_conductance
+from hydrosim.hydro.conductance import EdgeFlow, edge_conductance
 from hydrosim.hydro.partition import (
     PartitionState,
     active_edges,
@@ -50,6 +51,8 @@ class Problem:
     indptr, indices, w: Tier A CSR pattern and parallel edge weights.
     rows: (nnz,) row index of each CSR entry (np.repeat of indptr), so entry e is
         the directed pair (rows[e], indices[e]).
+    d: (nnz,) edge length |x_i - x_j| (m); > 0 on every active edge. Symmetric
+        bit-exactly (squared differences don't depend on direction).
     dirichlet: (N,) bool; active_idx: ascending non-Dirichlet indices.
     edge_mask: (nnz,) Tier C active-edge mask.
     sea_level: eta pinned on Dirichlet vertices (m).
@@ -61,6 +64,7 @@ class Problem:
     indptr: np.ndarray
     indices: np.ndarray
     rows: np.ndarray
+    d: np.ndarray
     w: np.ndarray
     dirichlet: np.ndarray
     active_idx: np.ndarray
@@ -82,10 +86,12 @@ class Problem:
         """Build from raw arrays (used directly by hand-built test systems). The
         active set and edge mask are derived from `dirichlet` with the Tier C rule
         (partition.active_edges). Raises ValueError if A is not finite and positive
-        on every active vertex (the solver divides by it)."""
+        on every active vertex, or an active edge has zero length (the solver
+        divides by both)."""
         rows = csr_rows(indptr)
         active = ~dirichlet
         _check_active_areas(A, active)
+        edge_mask = active_edges(dirichlet, rows, indices)
         return cls(
             points=points,
             z=z,
@@ -93,10 +99,11 @@ class Problem:
             indptr=indptr,
             indices=indices,
             rows=rows,
+            d=_edge_lengths(points, rows, indices, edge_mask),
             w=w,
             dirichlet=dirichlet,
             active_idx=np.flatnonzero(active),
-            edge_mask=active_edges(dirichlet, rows, indices),
+            edge_mask=edge_mask,
             sea_level=sea_level,
         )
 
@@ -113,13 +120,15 @@ class Problem:
             raise ValueError("partition was not built on this terrain (key mismatch)")
         indptr, indices = mesh.csr_pattern
         _check_active_areas(mesh.A, ~partition.dirichlet)
+        rows = csr_rows(indptr)
         return cls(
             points=mesh.points,
             z=terrain.z,
             A=mesh.A,
             indptr=indptr,
             indices=indices,
-            rows=csr_rows(indptr),
+            rows=rows,
+            d=_edge_lengths(mesh.points, rows, indices, partition.active_edge_mask),
             w=mesh.w,
             dirichlet=partition.dirichlet,
             active_idx=partition.active_idx,
@@ -132,6 +141,16 @@ def _check_active_areas(A: np.ndarray, active: np.ndarray) -> None:
     a = A[active]
     if not (np.all(np.isfinite(a)) and np.all(a > 0.0)):
         raise ValueError("A must be finite and > 0 on every active vertex")
+
+
+def _edge_lengths(
+    points: np.ndarray, rows: np.ndarray, indices: np.ndarray, edge_mask: np.ndarray
+) -> np.ndarray:
+    delta = points[rows] - points[indices]
+    d = np.sqrt(np.sum(delta * delta, axis=1))
+    if np.any(d[edge_mask] <= 0.0):
+        raise ValueError("every active edge must have length > 0 (Manning slope divides by it)")
+    return d
 
 
 @dataclass(frozen=True)
@@ -163,6 +182,8 @@ class RunResult:
         dt_bound_min: min of the diffusive stability bound stable_dt (inf if nothing
             conducted). This, not the smallest dt taken, is the stiffness measure:
             each interval's last substep is shortened to land on the frame time.
+        adv_bound_min: min of the advective bound advective_dt (inf if nothing
+            flowed); whichever of the two is smaller is the one that bound.
         max_dt: largest dt actually taken (<= frame_interval by construction).
         max_limited: max n_limited.
     active_idx: full-mesh index of each column of h.
@@ -175,6 +196,7 @@ class RunResult:
     cum_out: np.ndarray
     n_steps: np.ndarray
     dt_bound_min: np.ndarray
+    adv_bound_min: np.ndarray
     max_dt: np.ndarray
     max_limited: np.ndarray
     active_idx: np.ndarray
@@ -202,6 +224,16 @@ def stable_dt(problem: Problem, K_edge: np.ndarray, cfl: float) -> float:
     if not conducting.any():
         return np.inf
     return cfl * float(np.min(problem.A[problem.active_idx][conducting] / row_sum[conducting]))
+
+
+def advective_dt(problem: Problem, v: np.ndarray) -> float:
+    """Advective / accuracy bound min_e d_e / v_e over entries that flow (v > 0)
+    (DECISIONS #3, Delta x / v_max taken per edge; no cfl factor, as written there).
+    Returns inf when nothing flows."""
+    flowing = v > 0.0
+    if not flowing.any():
+        return np.inf
+    return float(np.min(problem.d[flowing] / v[flowing]))
 
 
 def step(
@@ -273,8 +305,9 @@ def run(
     """Integrate from t = 0 (dry start unless `h0`, shape (N,), given) to t_end (s), recording a
     frame every `frame_interval` (s) of simulated time.
 
-    Substeps take dt = min(stable_dt, rain.dt_cap(t), time to next frame)
-    (DECISIONS #3), recomputed every substep from the current gated K; rain.dt_cap
+    Substeps take dt = min(stable_dt, advective_dt, rain.dt_cap(t), time to next
+    frame) (DECISIONS #3), recomputed every substep from the current Manning K and
+    velocity; rain.dt_cap
     is the t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
     (nothing conducts yet, so stable_dt is inf). The last substep of each interval is
     shortened so frames land exactly on k * frame_interval. t_end is rounded up to a
@@ -306,6 +339,7 @@ def run(
     cum_out = np.zeros(n_frames)
     n_steps = np.zeros(n_frames, dtype=np.int64)
     dt_bound_min = np.full(n_frames, np.nan)
+    adv_bound_min = np.full(n_frames, np.nan)
     max_dt = np.full(n_frames, np.nan)
     max_limited = np.zeros(n_frames, dtype=np.int64)
 
@@ -315,28 +349,32 @@ def run(
     t, total_in, total_out, steps = 0.0, 0.0, 0.0, 0
     for k in range(1, n_frames):
         t_target = t_arr[k]
-        lo, hi, lim = np.inf, 0.0, 0
+        lo, adv_lo, hi, lim = np.inf, np.inf, 0.0, 0
         while t < t_target:
             eta = free_surface(problem, h_state)
-            K_edge = edge_conductance(
-                eta, h_state, problem.rows, problem.indices, problem.edge_mask, config.K
+            flow: EdgeFlow = edge_conductance(
+                eta, h_state, problem.rows, problem.indices, problem.d,
+                problem.edge_mask, config,
             )
             remaining = t_target - t
-            bound = stable_dt(problem, K_edge, config.cfl)
-            dt = min(bound, rain.dt_cap(t), remaining)
-            h_state, fl = step(problem, h_state, eta, K_edge, rain.rate(t), dt)
+            bound = stable_dt(problem, flow.K, config.cfl)
+            adv = advective_dt(problem, flow.v)
+            dt = min(bound, adv, rain.dt_cap(t), remaining)
+            h_state, fl = step(problem, h_state, eta, flow.K, rain.rate(t), dt)
             # Snap onto the frame time when this substep (nearly) reaches it, so
             # roundoff in t never spawns a spurious sliver substep.
             t = t_target if remaining - dt <= 1e-9 * frame_interval else t + dt
             total_in += dt * fl.Q_in
             total_out += dt * fl.Q_out
             steps += 1
-            lo, hi, lim = min(lo, bound), max(hi, dt), max(lim, fl.n_limited)
+            lo, adv_lo = min(lo, bound), min(adv_lo, adv)
+            hi, lim = max(hi, dt), max(lim, fl.n_limited)
 
         h[k] = h_state[act]
         stor[k] = storage(problem, h_state)
         cum_in[k], cum_out[k], n_steps[k] = total_in, total_out, steps
-        dt_bound_min[k], max_dt[k], max_limited[k] = lo, hi, lim
+        dt_bound_min[k], adv_bound_min[k] = lo, adv_lo
+        max_dt[k], max_limited[k] = hi, lim
 
     return RunResult(
         t=t_arr,
@@ -346,6 +384,7 @@ def run(
         cum_out=cum_out,
         n_steps=n_steps,
         dt_bound_min=dt_bound_min,
+        adv_bound_min=adv_bound_min,
         max_dt=max_dt,
         max_limited=max_limited,
         active_idx=act,
