@@ -60,10 +60,11 @@ def _transpose(problem: Problem) -> np.ndarray:
 @pytest.fixture(scope="module")
 def dry_start_run(mesh, tmp_path_factory):
     """cone_pit, dry start, 50 mm/hr (default 600 s onset ramp) for 1 hour in
-    10-minute frames, Manning K with a low K_max = 50 so the pit lake doesn't make
-    the test slow; the ramp's t_ramp/10 = 60 s cap bounds the first, all-dry
-    substeps (whose bounds are infinite). Runoff reaches the coast well within the
-    hour. Built in its own temp CWD for
+    10-minute frames, default Manning K. No lake forms on this mesh within the hour,
+    so K stays below K_max and the advective bound (~36 s) sets dt after the ramp
+    (the cap is exercised by the lake-at-rest and K-symmetry tests). The ramp's
+    t_ramp/10 = 60 s cap bounds the first, all-dry substeps (whose bounds are
+    infinite). Runoff reaches the coast well within the hour. Built in its own temp CWD for
     the same reason as conftest's meshes (module fixtures run before the autouse
     chdir)."""
     previous = os.getcwd()
@@ -72,7 +73,7 @@ def dry_start_run(mesh, tmp_path_factory):
         problem = _cone_pit_problem(mesh)
     finally:
         os.chdir(previous)
-    config = HydroConfig(K_max=50.0, rain_mm_hr=50.0)
+    config = HydroConfig(rain_mm_hr=50.0)
     result = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     return problem, config, result
 
@@ -262,6 +263,17 @@ def test_frames_on_schedule(dry_start_run):
     assert np.all(res.cum_in[after] >= exact - Q0 * ramp / 20.0)
 
 
+def test_run_honours_advective_bound(dry_start_run):
+    """After the ramp the diffusive bound here is ~9,400 s, far above the 600 s frame,
+    so only the advective bound (~36 s) keeps substeps short; without it run()
+    would take whole-frame steps."""
+    _, config, res = dry_start_run
+    after = res.t > config.rain_ramp_s
+    assert np.all(res.dt_bound_min[after] > 600.0)
+    assert np.all(res.adv_bound_min[after] < 100.0)
+    assert np.all(res.max_dt[after] < 100.0)
+
+
 def test_run_is_deterministic(dry_start_run):
     problem, config, res = dry_start_run
     again = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
@@ -283,10 +295,14 @@ def test_run_rejects_dry_ocean_h0(dry_start_run):
     "kwargs",
     [
         {"manning_n": 0.0},
+        {"manning_n": np.nan},
+        {"manning_n": np.inf},
         {"K_max": 0.0},
+        {"K_max": np.nan},
         {"K_max": np.inf},
         {"floor_mode": "soft"},
         {"h_min": 0.0},
+        {"h_min": np.inf},
         {"rain_mm_hr": -1.0},
         {"cfl": 0.0},
         {"cfl": 1.5},
@@ -350,12 +366,22 @@ def test_problem_rejects_nan_area_on_active():
         )
 
 
+def test_problem_edge_lengths_euclidean():
+    """A 3-4-5 diagonal (axis-aligned chains can't tell L2 from L1)."""
+    p = Problem.from_arrays(
+        np.array([[0.0, 0.0], [3.0, 4.0]]), np.zeros(2), np.array([1.0, 1.0]),
+        np.array([0, 1, 2]), np.array([1, 0]), np.ones(2), np.zeros(2, dtype=bool), 0.0,
+    )
+    np.testing.assert_array_equal(p.d, [5.0, 5.0])
+
+
 def test_problem_rejects_zero_length_active_edge():
     p = _chain_problem()
-    with pytest.raises(ValueError, match="length"):
-        Problem.from_arrays(
-            np.zeros((3, 2)), p.z, p.A, p.indptr, p.indices, p.w, p.dirichlet, p.sea_level
-        )
+    for points in (np.zeros((3, 2)), np.array([[0.0, 0.0], [np.nan, 0.0], [20.0, 0.0]])):
+        with pytest.raises(ValueError, match="length"):
+            Problem.from_arrays(
+                points, p.z, p.A, p.indptr, p.indices, p.w, p.dirichlet, p.sea_level
+            )
 
 
 def test_from_tiers_rejects_mismatched_partition(mesh):

@@ -109,14 +109,16 @@ class HydroConfig:
     rain_ramp_s: float = 600.0
 
     def __post_init__(self) -> None:
-        if self.manning_n <= 0.0:
-            raise ValueError(f"manning_n must be > 0, got {self.manning_n}")
+        if not (0.0 < self.manning_n < math.inf):
+            raise ValueError(f"manning_n must be finite and > 0, got {self.manning_n}")
         if not (0.0 < self.K_max < math.inf):
             raise ValueError(f"K_max must be finite and > 0, got {self.K_max}")
         if self.floor_mode not in FLOOR_MODES:
             raise ValueError(f"floor_mode must be one of {FLOOR_MODES}, got {self.floor_mode!r}")
-        if self.floor_mode != "none" and not self.h_min > 0.0:
-            raise ValueError(f"h_min must be > 0 for floor_mode {self.floor_mode!r}, got {self.h_min}")
+        if self.floor_mode != "none" and not (0.0 < self.h_min < math.inf):
+            raise ValueError(
+                f"h_min must be finite and > 0 for floor_mode {self.floor_mode!r}, got {self.h_min}"
+            )
         if self.rain_mm_hr < 0.0:
             raise ValueError(f"rain_mm_hr must be >= 0, got {self.rain_mm_hr}")
         if not 0.0 < self.cfl <= 1.0:

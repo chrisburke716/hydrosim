@@ -15,9 +15,12 @@ import numpy as np
 
 from hydrosim.config import HydroConfig
 
-# Floor on S solely to avoid 0 division at ties; the K_max cap makes the value
-# irrelevant (1/sqrt(1e-12) = 1e6 saturates the cap for any h_f above ~1e-5 m).
+# Floor on S solely to avoid 0 division at ties, where the flux is exactly zero
+# whatever K is. The value only shows in the tie K that stable_dt sees: it saturates
+# the cap for h_f >= (K_max n sqrt(eps))^(3/5), ~5.6 mm at the defaults (~22 mm at
+# K_max = 5e4); below that, tie K = h_f^(5/3) / (n sqrt(eps)) < K_max.
 _S_EPS = 1e-12
+_SQRT_S_EPS = np.sqrt(_S_EPS)
 
 
 @dataclass(frozen=True)
@@ -82,10 +85,12 @@ def edge_conductance(
     with np.errstate(divide="ignore", invalid="ignore"):
         S = np.abs(eta_row - eta_col) / d
     S = np.where(edge_mask, S, 0.0)  # off-mask d may be anything; K is 0 there anyway
-    root_s = np.sqrt(np.maximum(S, _S_EPS))
+    sqrt_s = np.sqrt(S)
+    # == sqrt(max(S, eps)) bit-exactly (IEEE sqrt is monotone, correctly rounded).
+    root_s = np.maximum(sqrt_s, _SQRT_S_EPS)
     # h_f^(5/3) = h_f * h_f^(2/3): one fractional power serves both K and v.
     h23 = np.cbrt(h_f * h_f)
     K = np.minimum(h_f * h23 / (config.manning_n * root_s), config.K_max)
-    v = h23 * np.sqrt(S) / config.manning_n
+    v = h23 * sqrt_s / config.manning_n
     wet = h_f > 0.0
     return EdgeFlow(K=np.where(wet, K, 0.0), v=np.where(wet, v, 0.0))

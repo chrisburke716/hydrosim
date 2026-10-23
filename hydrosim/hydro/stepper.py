@@ -148,7 +148,7 @@ def _edge_lengths(
 ) -> np.ndarray:
     delta = points[rows] - points[indices]
     d = np.sqrt(np.sum(delta * delta, axis=1))
-    if np.any(d[edge_mask] <= 0.0):
+    if not np.all(d[edge_mask] > 0.0):  # also rejects NaN (bad coordinates)
         raise ValueError("every active edge must have length > 0 (Manning slope divides by it)")
     return d
 
@@ -309,7 +309,7 @@ def run(
     frame) (DECISIONS #3), recomputed every substep from the current Manning K and
     velocity; rain.dt_cap
     is the t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
-    (nothing conducts yet, so stable_dt is inf). The last substep of each interval is
+    (nothing conducts yet, so both bounds are typically inf). The last substep of each interval is
     shortened so frames land exactly on k * frame_interval. t_end is rounded up to a
     whole number of frames.
     """

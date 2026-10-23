@@ -41,9 +41,12 @@ def test_upwind_depth_is_the_donors():
 
 
 def test_cap():
-    """h = 10 m, S = 1e-4: 10^(5/3) / (0.035 * 0.01) ~ 1.3e5 > K_max -> K_max exactly."""
+    """h = 10 m, S = 1e-4: 10^(5/3) / (0.035 * 0.01) ~ 1.3e5 > K_max -> K_max exactly.
+    v stays the *uncapped* Manning velocity 10^(2/3) * 0.01 / 0.035 = 1.3262 m/s
+    (not K_max S / h = 0.05 m/s)."""
     flow = _flow([0.0, 9.999], [10.0, 0.0])
     np.testing.assert_array_equal(flow.K, [5000.0, 5000.0])
+    np.testing.assert_allclose(flow.v, [10 ** (2 / 3) * 0.01 / 0.035] * 2, rtol=1e-9)
 
 
 def test_tie_is_symmetric_at_cap():
