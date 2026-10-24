@@ -67,7 +67,7 @@ class TerrainConfig:
     persistence: float = 0.5
     ridge_weight: float = 0.8
     dome: float = 0.3
-    coast_warp: float = 0.08
+    coast_warp: float = 0.15
 
     def __post_init__(self) -> None:
         # Enforced here rather than left to the generator: a dry ring (ring_depth <= 0)

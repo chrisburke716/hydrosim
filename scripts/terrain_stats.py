@@ -134,6 +134,8 @@ def main() -> None:
     seeds = args.terrain_seeds or [base.terrain_seed]
     if args.sweep:
         name, *raw = args.sweep
+        if name not in {f.name for f in fields}:
+            parser.error(f"--sweep: {name!r} is not a TerrainConfig field")
         kind = type(getattr(base, name))
         configs = [(f"{name}={v}", dataclasses.replace(base, **{name: kind(v)})) for v in raw]
     else:
