@@ -89,6 +89,8 @@ relevant constant, or stale cached arrays get served silently. Recorded runs (`.
 CWD-relative like the caches) key on `_STEPPER_CODE_VERSION` in `hydro/stepper.py` and are
 *resumed and extended* when the key matches — bump it for any change to the Tier D trajectory
 (stepper, conductance, rain, frame diagnostics), or new code silently appends to an old run.
+One writer per run (flock in `record.open_run`): don't point a live `view_run.py` at a run
+`hydro_run.py` is writing — use `view_run.py --replay`, which re-reads the files every 2 s.
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
