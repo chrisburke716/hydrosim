@@ -66,9 +66,18 @@ def cone_pit(
     (_PIT_RHO * R, 0) in units of R, then the shared envelope. The pit lives in f,
     before the envelope, so the collar is still exactly -ring_depth. Ignores `rng`.
     """
+    return _dented_cone(x, y, R, config, _PIT_RHO, _PIT_SIGMA, _PIT_DEPTH)
+
+
+def _dented_cone(
+    x: np.ndarray, y: np.ndarray, R: float, config: TerrainConfig,
+    centre_rho: float, sigma: float, depth: float,
+) -> np.ndarray:
+    """f = (1 - rho) - depth * exp(-d^2 / (2 sigma^2)), d the distance from
+    (centre_rho * R, 0) in units of R, under the shared envelope."""
     rho = radial_fraction(x, y, R)
-    d2 = ((x / R - _PIT_RHO) ** 2) + (y / R) ** 2
-    f = (1.0 - rho) - _PIT_DEPTH * np.exp(-d2 / (2.0 * _PIT_SIGMA**2))
+    d2 = ((x / R - centre_rho) ** 2) + (y / R) ** 2
+    f = (1.0 - rho) - depth * np.exp(-d2 / (2.0 * sigma**2))
     return apply_envelope(
         f,
         rho,
@@ -79,7 +88,34 @@ def cone_pit(
     )
 
 
-GENERATORS: dict[str, Generator] = {"cone": cone, "cone_pit": cone_pit}
+# cone_lake geometry (build step 7), units as for cone_pit. A Gaussian dent closes a
+# depression on the unit cone slope only once depth > sigma sqrt(e) ~ 1.65 sigma
+# (its steepest flank must out-slope the cone); 0.228 = 1.9 sigma, just past that,
+# gives a shallow, wide basin well above sea level. At R = 25 km, r = 300 m, default
+# relief: ~8 m deep at its spill point, ~28 cells (~2.5 km across), catching ~10% of
+# the island, so at 10 mm/hr it fills in ~12 h, then spills and carries throughflow
+# -- a lake where K_max sets the surface tilt, unlike cone_pit's (~a simulated year
+# to fill). Same _TERRAIN_CODE_VERSION rule as cone_pit.
+_LAKE_RHO = 0.45
+_LAKE_SIGMA = 0.12
+_LAKE_DEPTH = 0.228
+
+
+def cone_lake(
+    x: np.ndarray,
+    y: np.ndarray,
+    R: float,
+    config: TerrainConfig,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """The cone with one shallow, wide Gaussian dent on the +x axis (build step 7):
+    a closed basin above sea level that fills and spills within a simulated day, for
+    the K_max sweep and steady-state criteria. Same form as cone_pit with the
+    _LAKE_* constants. Ignores `rng`."""
+    return _dented_cone(x, y, R, config, _LAKE_RHO, _LAKE_SIGMA, _LAKE_DEPTH)
+
+
+GENERATORS: dict[str, Generator] = {"cone": cone, "cone_pit": cone_pit, "cone_lake": cone_lake}
 
 
 def get_generator(name: str) -> Generator:

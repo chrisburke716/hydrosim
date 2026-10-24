@@ -8,7 +8,7 @@ from hydrosim.config import TerrainConfig
 from hydrosim.mesh.state import mesh_key
 from hydrosim.terrain import state as terrain_state
 from hydrosim.terrain.envelope import smoothstep_down
-from hydrosim.terrain.generators import GENERATORS, cone, cone_pit, get_generator
+from hydrosim.terrain.generators import GENERATORS, cone, cone_lake, cone_pit, get_generator
 from hydrosim.terrain.state import build_terrain, terrain_key
 
 MESH_R = 1000.0
@@ -125,6 +125,27 @@ def test_cone_pit_closed_form():
     z = cone_pit(x, y, R, TerrainConfig(), np.random.default_rng(0))
 
     np.testing.assert_allclose(z, [-200.0, 700.0, -150.0])
+
+
+def test_cone_lake_closed_form():
+    """Default config. Lake centre (0.45R, 0): m = 1, f = 0.55 - 0.228 = 0.322, so
+    z = 322. Mirror point (-0.45R, 0) is d = 0.9 = 7.5 sigma away (Gaussian ~e^-28):
+    the plain cone, z = 550."""
+    R = 1000.0
+    z = cone_lake(np.array([450.0, -450.0]), np.zeros(2), R, TerrainConfig(), np.random.default_rng(0))
+    np.testing.assert_allclose(z, [322.0, 550.0])
+
+
+def test_cone_lake_is_a_closed_basin(mesh):
+    """The lowest vertex within sigma of the dent centre is a strict local minimum
+    (the dent really closes on the cone slope; on the slope its bottom sits downhill
+    of the Gaussian's centre), and above sea level."""
+    x, y = mesh.points.T
+    z = cone_lake(x, y, MESH_R, TerrainConfig(), np.random.default_rng(0))
+    near = np.flatnonzero((x - 0.45 * MESH_R) ** 2 + y**2 < (0.12 * MESH_R) ** 2)  # the rim is ~0.15R out
+    c = int(near[np.argmin(z[near])])
+    indptr, indices = mesh.csr_pattern
+    assert np.all(z[indices[indptr[c]:indptr[c + 1]]] > z[c]) and z[c] > 0.0
 
 
 # --- Tier 3: contracts ---------------------------------------------------------
