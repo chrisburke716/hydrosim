@@ -118,6 +118,7 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[3].legend()
     axes[4].semilogy(t_hr[1:], res.max_dhdt[1:], label="max |dh/dt| (m/s)")
     axes[4].semilogy(t_hr[1:], res.dq_rel[1:], label="dq_rel (per frame)")
+    axes[4].semilogy(t_hr[1:], res.dq_rel_window[1:], label="dq_rel (~1 h window)")
     axes[4].set_ylabel("steady-state")
     axes[4].set_xlabel("t (hr)")
     axes[4].legend()

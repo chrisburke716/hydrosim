@@ -68,11 +68,13 @@ def test_round_trip_matches_in_memory_run(tiers):
 
 
 def test_resume_is_bit_identical(tiers):
-    """2 frames, close, reopen, extend to 5 == 5 frames straight (frames, scalars,
-    and the float64 head)."""
+    """2 frames, close, reopen, extend to 9 == 9 frames straight (frames, scalars,
+    and the float64 head). 9 > the 6-frame dq window, so the rolling discharge
+    history crosses the resume."""
     _record(tiers, 2, root="split")
-    split = _record(tiers, 5, root="split")
-    straight = _record(tiers, 5, root="straight")
+    split = _record(tiers, 9, root="split")
+    straight = _record(tiers, 9, root="straight")
+    assert np.isfinite(Recording(split).scalars["dq_rel_window"][-1])
     a, b = _files(split), _files(straight)
     assert a.keys() == b.keys()
     for name in a:
@@ -145,3 +147,15 @@ def test_append_rejects_out_of_order_frame(tiers):
     sim, rec = open_run(*tiers, HYDRO, _rain(), RecordConfig(frame_interval_s=FRAME))
     with rec, pytest.raises(ValueError, match="expected frame 1"):
         rec.append(sim.initial_frame(), sim.checkpoint())
+
+
+def test_second_writer_is_refused(tiers):
+    """Two writers on one run would interleave frames; the lock refuses the second
+    until the first closes."""
+    config = RecordConfig(frame_interval_s=FRAME)
+    _, first = open_run(*tiers, HYDRO, _rain(), config)
+    with pytest.raises(RuntimeError, match="another process"):
+        open_run(*tiers, HYDRO, _rain(), config)
+    first.close()
+    _, second = open_run(*tiers, HYDRO, _rain(), config)
+    second.close()

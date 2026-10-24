@@ -331,6 +331,23 @@ def test_frame_steady_state_scalars(dry_start_run):
         q0, q1 = discharge(problem, prev.h, config), discharge(problem, cur.h, config)
         assert cur.dq_rel == pytest.approx(np.linalg.norm(q1 - q0) / np.linalg.norm(q1), rel=1e-12)
         assert cur.max_dhdt == pytest.approx(np.abs(cur.h[act] - prev.h[act]).max() / 600.0, rel=1e-12)
+    assert np.isnan([f.dq_rel_window for f in frames]).all()  # window not yet full
+
+
+def test_dq_rel_window_spans_the_window(dry_start_run):
+    """frame_interval 600 s -> w = 6 frames: dq_rel_window is NaN through frame 5,
+    then compares frame k with frame k - 6 (checked at k = 6 and 7, the latter
+    exercising the rolling history)."""
+    problem, config, _ = dry_start_run
+    sim = Simulation(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 600.0)
+    assert sim.dq_window == 6
+    frames = [sim.initial_frame()] + [sim.advance() for _ in range(7)]
+    assert np.isnan([f.dq_rel_window for f in frames[:6]]).all()
+    for k in (6, 7):
+        q0, q1 = discharge(problem, frames[k - 6].h, config), discharge(problem, frames[k].h, config)
+        assert frames[k].dq_rel_window == pytest.approx(
+            np.linalg.norm(q1 - q0) / np.linalg.norm(q1), rel=1e-12
+        )
 
 
 def test_simulation_rejects_h0_and_checkpoint(dry_start_run):
@@ -338,6 +355,18 @@ def test_simulation_rejects_h0_and_checkpoint(dry_start_run):
     sim = Simulation(problem, config, UniformRain(1.0), 600.0)
     with pytest.raises(ValueError, match="not both"):
         Simulation(problem, config, UniformRain(1.0), 600.0, h0=sim.h, start=sim.checkpoint())
+
+
+def test_checkpoint_with_roundoff_negative_h_resumes(dry_start_run):
+    """The limiter keeps h >= 0 only to roundoff, so a checkpoint may carry ~-1e-19;
+    it must still resume (a user-supplied h0 like that is rejected)."""
+    problem, config, _ = dry_start_run
+    sim = Simulation(problem, config, UniformRain(1.0), 600.0)
+    cp = sim.checkpoint()
+    cp.h[problem.active_idx[0]] = -1e-19
+    Simulation(problem, config, UniformRain(1.0), 600.0, start=cp).advance()
+    with pytest.raises(ValueError, match=">= 0"):
+        Simulation(problem, config, UniformRain(1.0), 600.0, h0=cp.h)
 
 
 def test_run_rejects_dry_ocean_h0(dry_start_run):

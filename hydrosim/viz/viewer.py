@@ -7,7 +7,9 @@ elevation) and the permanent full-domain water mesh. Per frame only the water's
 point heights (eta + offset) and per-point RGBA change -- no retriangulation, the
 shoreline advances by the depth -> opacity ramp. Single-threaded: each timer tick
 advances the simulation one frame, appends it to the recording and (when following)
-draws it. Thread only if the loop visibly stutters (#7).
+draws it. Thread only if the loop visibly stutters (#7). Without a live simulation
+(replay) the tick just re-reads the recording every few seconds, so another process
+writing the run can be watched.
 """
 import numpy as np
 import pyvista as pv
@@ -65,7 +67,8 @@ class Viewer:
 
     recording: the run to display (refreshed as frames are appended).
     sim, recorder: optional live run; given both, a timer advances sim one frame per
-        tick (while "run" is on, until t_end) and appends to recorder.
+        tick (while "run" is on, until t_end) and appends to recorder. Either way
+        "follow live" pins the view to the newest frame; scrubbing off it unpins.
     exag: vertical exaggeration applied to z and eta for display.
     """
 
@@ -84,7 +87,7 @@ class Viewer:
         self.rec, self.sim, self.recorder = recording, sim, recorder
         self.t_end, self.exag = t_end, exag
         self.running = sim is not None
-        self.follow = sim is not None
+        self.follow = True
         self.k = recording.n_frames - 1
         # Lift water above the bed so wet films don't z-fight the terrain; ~1% of the
         # mesh spacing, small next to any relief worth seeing.
@@ -110,10 +113,10 @@ class Viewer:
                 self._on_run, value=True, position=(10, 260), size=30
             )
             self.plotter.add_text("run", position=(48, 264), font_size=10, name="run_label")
-            self.plotter.add_checkbox_button_widget(
-                self._on_follow, value=True, position=(10, 220), size=30
-            )
-            self.plotter.add_text("follow live", position=(48, 224), font_size=10, name="follow_label")
+        self.follow_button = self.plotter.add_checkbox_button_widget(
+            self._on_follow, value=True, position=(10, 220), size=30
+        )
+        self.plotter.add_text("follow live", position=(48, 224), font_size=10, name="follow_label")
         self.show_frame(self.k)
 
     # --- drawing ---------------------------------------------------------------
@@ -165,7 +168,8 @@ class Viewer:
         self.plotter.add_text(
             f"frame {self.k}/{head}   t = {s['t'] / 3600:.2f} h\n"
             f"storage {s['storage']:.4g} m³   mass err {err:.1e}\n"
-            f"max dh/dt {s['max_dhdt']:.2e} m/s   dq_rel {s['dq_rel']:.2e}",
+            f"max dh/dt {s['max_dhdt']:.2e} m/s   dq_rel {s['dq_rel']:.2e} / frame, "
+            f"{s['dq_rel_window']:.2e} / ~1 h",
             position="upper_left", font_size=10, name="info",
         )
         self._update_chart()
@@ -173,9 +177,12 @@ class Viewer:
     # --- callbacks -------------------------------------------------------------
 
     def _on_slider(self, value: float) -> None:
-        k = int(round(value))
+        # Clamp first: with one frame the slider range is padded to [0, 1].
+        k = int(np.clip(round(value), 0, self.rec.n_frames - 1))
         if k != self.k:
-            self.follow = self.follow and k == self.rec.n_frames - 1
+            if k != self.rec.n_frames - 1:
+                self.follow = False
+                self.follow_button.GetRepresentation().SetState(0)  # keep the box in sync
             self.show_frame(k)
 
     def _on_run(self, state: bool) -> None:
@@ -184,6 +191,7 @@ class Viewer:
     def _on_follow(self, state: bool) -> None:
         self.follow = state
         if state:
+            self.plotter.remove_actor("head")
             self._set_slider(self.rec.n_frames - 1)
             self.show_frame(self.rec.n_frames - 1)
 
@@ -193,21 +201,25 @@ class Viewer:
         rep.SetValue(k)
 
     def tick(self, _step: int = 0) -> None:
-        """Advance the live run one frame (if running and before t_end) and, when
-        following, draw the new head."""
-        if not (self.running and self.sim is not None):
-            return
-        if self.t_end is not None and self.sim.t >= self.t_end - 1e-9:
-            return
-        frame = self.sim.advance()
-        self.recorder.append(frame, self.sim.checkpoint())
+        """Live: advance the run one frame (if running and before t_end). Then, live
+        or replay, pick up any new frames on disk and, when following, draw the head."""
+        if self.sim is not None:
+            if not self.running:
+                return
+            if self.t_end is not None and self.sim.t >= self.t_end - 1e-9:
+                return
+            self.recorder.append(self.sim.advance(), self.sim.checkpoint())
+        old = self.rec.n_frames
         n = self.rec.refresh()
+        if n == old:
+            return
         self._set_slider(n - 1 if self.follow else self.k)
         if self.follow:
             self.show_frame(n - 1)
         else:
+            t_head = self.rec.scalars["t"][-1]
             self.plotter.add_text(
-                f"head: frame {n - 1}  t = {frame.t / 3600:.2f} h", position="lower_right",
+                f"head: frame {n - 1}  t = {t_head / 3600:.2f} h", position="lower_right",
                 font_size=9, name="head",
             )
         self.plotter.render()
@@ -220,11 +232,13 @@ class Viewer:
         self.plotter.reset_camera()
         self.plotter.camera.zoom(1.5)
 
-    def show(self, tick_ms: int = 1) -> None:
+    def show(self) -> None:
         """Open the interactive window (blocks until closed)."""
         self._camera()
-        if self.sim is not None:
-            self.plotter.add_timer_event(max_steps=10**9, duration=tick_ms, callback=self.tick)
+        # Live: a short tick, since the frame's own substeps dominate (>= ~15 ms) and an
+        # idle (paused) tick is a no-op; replay: poll the files every 2 s.
+        tick_ms = 20 if self.sim is not None else 2000
+        self.plotter.add_timer_event(max_steps=10**9, duration=tick_ms, callback=self.tick)
         self.plotter.show()
 
     def screenshot(self, path: str, k: int | None = None) -> None:

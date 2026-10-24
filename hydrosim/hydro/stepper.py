@@ -44,7 +44,7 @@ from hydrosim.terrain.state import TerrainState, terrain_key
 # conductance, rain, frame diagnostics): recorded runs are keyed on config plus this
 # (hydrosim.record.run_key), and resuming appends to an existing run -- without a bump
 # new code would silently extend a run produced by old code.
-_STEPPER_CODE_VERSION = 1
+_STEPPER_CODE_VERSION = 2  # 2: dq_rel_window frame diagnostic (step 6 review)
 
 
 @dataclass(frozen=True)
@@ -194,7 +194,7 @@ class RunResult:
             flowed); whichever of the two is smaller is the one that bound.
         max_dt: largest dt actually taken (<= frame_interval by construction).
         max_limited: max n_limited.
-        max_dhdt, dq_rel: steady-state candidates, see Frame.
+        max_dhdt, dq_rel, dq_rel_window: steady-state candidates, see Frame.
     active_idx: full-mesh index of each column of h.
     """
 
@@ -210,6 +210,7 @@ class RunResult:
     max_limited: np.ndarray
     max_dhdt: np.ndarray
     dq_rel: np.ndarray
+    dq_rel_window: np.ndarray
     active_idx: np.ndarray
 
 
@@ -323,6 +324,11 @@ def discharge(problem: Problem, h: np.ndarray, config: HydroConfig) -> np.ndarra
     return problem.w * flow.K * (eta[problem.indices] - eta[problem.rows])
 
 
+# DECISIONS #8 judges steady state over ~1 simulated hour, not per frame: the
+# windowed discharge change spans the whole number of frames nearest to this.
+DQ_WINDOW_S = 3600.0
+
+
 @dataclass(frozen=True)
 class Checkpoint:
     """Everything needed to continue a run bit-identically from frame k (the float64
@@ -330,8 +336,9 @@ class Checkpoint:
 
     k: frame index; t = k * frame_interval exactly. h: (N,) float64 depth, Dirichlet
     vertices included. total_in, total_out: cumulative Q_in / Q_out integrals (m^3).
-    steps: cumulative substep count. q_prev: discharge(h) at frame k, the baseline
-    for the next frame's dq_rel.
+    steps: cumulative substep count. q_hist: (n, nnz) discharge at frames
+    k - n + 1 .. k (oldest first, n <= the window in frames), the baselines for the
+    next frame's dq_rel (newest row) and dq_rel_window (oldest, once full).
     """
 
     k: int
@@ -339,7 +346,7 @@ class Checkpoint:
     total_in: float
     total_out: float
     steps: int
-    q_prev: np.ndarray
+    q_hist: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -353,7 +360,9 @@ class Frame:
         max_dhdt: max over active vertices of |h_k - h_{k-1}| / frame_interval (m/s),
             frame-averaged rather than per substep;
         dq_rel: ||q_k - q_{k-1}|| / ||q_k|| (2-norms over entries, q = discharge),
-            NaN where ||q_k|| = 0. Windowing (~1 h) is left to consumers.
+            NaN where ||q_k|| = 0. Depends on the frame cadence.
+        dq_rel_window: ||q_k - q_{k-w}|| / ||q_k|| over w = Simulation.dq_window
+            frames (~DQ_WINDOW_S, #8's ~1 h window); NaN until k >= w.
     """
 
     k: int
@@ -369,6 +378,7 @@ class Frame:
     max_limited: int
     max_dhdt: float
     dq_rel: float
+    dq_rel_window: float
 
 
 class Simulation:
@@ -379,6 +389,8 @@ class Simulation:
     frame interval; consecutive advance() calls, and a checkpoint() / resume pair,
     give bit-identical results to an uninterrupted run (t is always
     k * frame_interval at frame boundaries, and rain depends only on t).
+    dq_window: frames spanned by Frame.dq_rel_window, round(DQ_WINDOW_S /
+    frame_interval) and at least 1.
     """
 
     def __init__(
@@ -396,6 +408,7 @@ class Simulation:
             raise ValueError("pass h0 or a checkpoint, not both")
         self.problem, self.config, self.rain = problem, config, rain
         self.frame_interval = frame_interval
+        self.dq_window = max(1, round(DQ_WINDOW_S / frame_interval))
         act = problem.active_idx
         x, y = problem.points[act, 0], problem.points[act, 1]
         rain.prepare(x, y, problem.z[act], problem.A[act])
@@ -404,8 +417,13 @@ class Simulation:
             h = initial_h(problem) if h0 is None else np.array(h0, dtype=float)
         else:
             h = np.array(start.h, dtype=float)
-        if h.shape != problem.z.shape or np.any(h < 0.0):
-            raise ValueError("h0 must have shape (N,) (full mesh) and be >= 0")
+        if h.shape != problem.z.shape:
+            raise ValueError("h0 must have shape (N,) (full mesh)")
+        # Sign check on user-supplied states only: the limiter guarantees h >= 0 only
+        # to roundoff (a fully limited cell can land at ~-1e-19), and a checkpoint
+        # carrying that must still resume.
+        if start is None and np.any(h < 0.0):
+            raise ValueError("h0 must be >= 0")
         # Dirichlet h must stay sea_level - z: eta is pinned regardless, but gating reads
         # h, so e.g. a zeroed ocean would silently stop donating.
         if not np.allclose(h[problem.dirichlet], (problem.sea_level - problem.z)[problem.dirichlet]):
@@ -413,10 +431,12 @@ class Simulation:
         self.h = h
         if start is None:
             self.k, self.total_in, self.total_out, self.steps = 0, 0.0, 0.0, 0
-            self.q_prev = discharge(problem, h, config)
+            self.q_hist = discharge(problem, h, config)[None, :]
         else:
             self.k, self.total_in, self.total_out = start.k, start.total_in, start.total_out
-            self.steps, self.q_prev = start.steps, np.array(start.q_prev, dtype=float)
+            self.steps, self.q_hist = start.steps, np.array(start.q_hist, dtype=float)
+            if self.q_hist.ndim != 2 or len(self.q_hist) > self.dq_window:
+                raise ValueError("checkpoint q_hist doesn't match this frame interval")
 
     @property
     def t(self) -> float:
@@ -431,7 +451,7 @@ class Simulation:
             k=self.k, t=self.t, h=self.h.copy(), storage=storage(self.problem, self.h),
             cum_in=self.total_in, cum_out=self.total_out, n_steps=self.steps,
             dt_bound_min=nan, adv_bound_min=nan, max_dt=nan, max_limited=0,
-            max_dhdt=nan, dq_rel=nan,
+            max_dhdt=nan, dq_rel=nan, dq_rel_window=nan,
         )
 
     def checkpoint(self) -> Checkpoint:
@@ -439,7 +459,7 @@ class Simulation:
         continues bit-identically."""
         return Checkpoint(
             k=self.k, h=self.h.copy(), total_in=self.total_in,
-            total_out=self.total_out, steps=self.steps, q_prev=self.q_prev.copy(),
+            total_out=self.total_out, steps=self.steps, q_hist=self.q_hist.copy(),
         )
 
     def advance(self) -> Frame:
@@ -477,17 +497,22 @@ class Simulation:
         act = problem.active_idx
         q = discharge(problem, h_state, config)
         q_norm = float(np.linalg.norm(q))
-        dq_rel = float(np.linalg.norm(q - self.q_prev)) / q_norm if q_norm > 0.0 else np.nan
+        dq_rel = dq_window = np.nan
+        if q_norm > 0.0:
+            dq_rel = float(np.linalg.norm(q - self.q_hist[-1])) / q_norm
+            if len(self.q_hist) == self.dq_window:  # oldest row is frame k + 1 - w
+                dq_window = float(np.linalg.norm(q - self.q_hist[0])) / q_norm
         max_dhdt = float(np.max(np.abs(h_state[act] - h_start[act]), initial=0.0)) / self.frame_interval
 
         self.k += 1
-        self.h, self.q_prev = h_state, q
+        self.h = h_state
+        self.q_hist = np.concatenate([self.q_hist, q[None, :]])[-self.dq_window:]
         self.total_in, self.total_out, self.steps = total_in, total_out, steps
         return Frame(
             k=self.k, t=t_target, h=h_state.copy(), storage=storage(problem, h_state),
             cum_in=total_in, cum_out=total_out, n_steps=steps,
             dt_bound_min=lo, adv_bound_min=adv_lo, max_dt=hi, max_limited=lim,
-            max_dhdt=max_dhdt, dq_rel=dq_rel,
+            max_dhdt=max_dhdt, dq_rel=dq_rel, dq_rel_window=dq_window,
         )
 
 
@@ -541,5 +566,6 @@ def frames_to_result(frames: list[Frame], active_idx: np.ndarray, h: np.ndarray)
         max_limited=col("max_limited", np.int64),
         max_dhdt=col("max_dhdt"),
         dq_rel=col("dq_rel"),
+        dq_rel_window=col("dq_rel_window"),
         active_idx=active_idx,
     )
