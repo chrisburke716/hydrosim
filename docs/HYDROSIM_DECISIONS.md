@@ -66,11 +66,16 @@ K = h_up^(5/3) / ( n · √max(S, ε) ),      S = |η_i − η_j| / d_ij
 - Manning `n` ≈ 0.035, uniform for v1 (spatially varying n is a later hook).
 - `ε` is a tiny floor on S solely to avoid division by zero.
 
-**Cap [K_max = 5×10³ confirmed on analytic terrain, build step 7; revisit on real terrain]:**
+**Cap [K_max = 5×10³, confirmed on analytic (step 7) and real (step 8) terrain]:**
 hard `K = min(K_Manning, K_max)`, `K_max` a config parameter, **5×10³ m²/s**. The step-7
 sweep 750 → 50,000 (`cone_lake`, a spilling 2.5 km lake) converged: lake level within
 6 cm of the K_max = 50,000 value, 0.11 m tilt, ~21k substeps per simulated day at
-N ≈ 1.4×10⁴. Repeat the sweep on real terrain. A smooth harmonic blend `K_M K_max/(K_M + K_max)` is an option if the kink
+N ≈ 1.4×10⁴. On real terrain (step 8: `ridged`, prefilled, 120 h, 750 / 5,000 / 15,000)
+5,000 put lake levels within 0.3–0.4 m of 15,000, on ~1 km relief, with tilt 1.3 m against
+0.9 m on a long throughflow lake, at ~29k substeps per day. A lower cap also settles more
+slowly in simulated time, because lakes store more head: t_99.9 was 120 h at 5,000 against
+68 h at 15,000. So 15,000 costs only ~1.7× the wall time to steady state, and it is the step
+up if lake levels ever matter more. A smooth harmonic blend `K_M K_max/(K_M + K_max)` is an option if the kink
 matters. Avoid a slope-floor-only regularization: it makes the cap grow with depth, which
 stiffens deep lakes.
 
@@ -165,7 +170,8 @@ class Rain:
 
 Pluggable: terrain is "evaluate a scalar field at the mesh's (x, y)". Own RNG stream.
 
-First candidate: **ridged fBm × radial envelope**
+First candidate: **ridged fBm × dome × radial envelope** (generator `ridged`, build step 8;
+the dome is a step-8 addition, below)
 - Hand-rolled vectorized gradient noise (works on arbitrary points; most libraries only do
   regular grids).
 - Octaves down to Nyquist (≈ 2Δx); about 5 octaves for 50 km / 300 m with a ~15 km base wavelength.
@@ -175,8 +181,35 @@ First candidate: **ridged fBm × radial envelope**
 - Coastline irregularity: perturb ρ with low-frequency noise (domain warp).
 - Parameters (all Tier B): seed, relief (≤ ~1 km), base wavelength, octaves, persistence,
   ridge weight, coast warp, ring depth.
+- **Built in step 8 as:**
+  - 2D Perlin noise with random-angle gradients, and a random rotation and offset per octave.
+    The rotation suppresses Perlin's 45° bias: the 5-octave anisotropy is 1.05–1.12.
+  - Ridged weighting `w_k = (1 − ridge_weight) + ridge_weight · s_{k−1}`, with
+    `s = 1 − |n|`.
+  - Normalization by the analytic bound Σ a_k, so evaluation is pointwise: z at a vertex
+    doesn't depend on the other vertices. The cost is a peak of 0.85–0.98 × relief.
+  - Coast warp: a 2-octave fBm at 0.4 R added to ρ. It tapers to 0 between `envelope_outer`
+    and the ring, so the ring bed is exactly −depth. The band in between slopes rather than
+    sitting flat. `coast_warp ≤ 0.2` keeps land out of that band.
+  - Lacunarity is fixed at 2.
+- **Dome [added step 8]:** `f = (1 − dome)·ridged + dome·(1 − ρ)`. Pure ridged noise makes
+  every large valley an enclosed basin, because the valleys sit at |n|'s extrema. The dome
+  tilts the island so that shallower valleys drain to the coast.
+- **Defaults** (QA'd at R = 25 km, r = 300 m; `.claude/notes/step-8-qa.md`):
+
+  | parameter | default |
+  |---|---|
+  | base wavelength | 15 km |
+  | octaves | 5 (finest 0.94 km ≈ 3Δx) |
+  | persistence | 0.5 |
+  | ridge_weight | 0.8 |
+  | dome | 0.3 |
+  | coast_warp | 0.15 |
+
+  This gives 60–90 closed basins holding 2.6–4.9 km³.
 - Known weakness: raw noise is not drainage-aware (many pits, few long rivers). Pits just
-  become lakes. Upgrade paths: domain warp, thermal/stream-power-style smoothing,
+  become lakes. Their rain-only fill time is ~1–2 weeks at 10 mm/hr even at dome 0.3. A dry
+  start reached mass imbalance 0.21 after 10 simulated days, hence `prefill` (§8). Upgrade paths: domain warp, thermal/stream-power-style smoothing,
   structured generators. None affects other modules.
 
 ---
@@ -229,6 +262,15 @@ flood new cells; 1 was never early but hours late. The original candidates:
 Use windows (~1 simulated hour), not single steps. Apply a steady criterion only under
 constant forcing; with time-varying rain just display diagnostics. Closed basins may not
 reach equilibrium in practical compute.
+
+**Prefilled start [added build step 8, opt-in]:** `HydroConfig.prefill` starts each closed
+depression full to its spill level. It uses a priority flood inward from the ocean, pinned at
+sea level, giving h = fill − z. Otherwise the start is dry. Prefill is part of the run key.
+- On `ridged` terrain, mass < 1e-3 then fires at 83–120 h.
+- From a dry start it hadn't fired by 240 h.
+- The remaining time is the lakes rising to the head their throughflow needs, about a 20 h
+  time constant.
+- Prefill is not an equilibrium shortcut for the rivers: those still spin up from dry.
 
 **Accumulation pipeline [deferred, build step 9]:** parallel diagnostic and optional
 skip-to-equilibrium toggle (off by default). Priority-flood gives a depression-free

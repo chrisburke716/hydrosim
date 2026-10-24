@@ -145,4 +145,51 @@ The lakes are the 3 largest closed basins: 399, 46 and 43 cells.
 
 ## Code review
 
-_Placeholder: filled in after the independent review._
+An independent agent reviewed `git diff main...step-8-terrain`. It worked by hand and also ran
+the built-in `/code-review` skill. Its checks found:
+- `_PERLIN_BOUND` is the true maximum
+- the hashing wraps correctly for negative coordinates
+- priority flood is exact
+- the spawned RNG streams are deterministic
+- the ring bed is exact
+- cache and run keys cover the new fields, with no code-version bump needed because default
+  trajectories and existing generators are unchanged
+- the bool flags are correct
+
+**Fixed:**
+
+| change | kind | how found |
+|---|---|---|
+| `initial_h(prefill=True)` raises if an active vertex can't reach the ocean. It used to return `h = inf`. Only hand-built test systems are affected; real meshes are connected. | crash guard | reproduced |
+| `TerrainConfig` rejects non-int `octaves`. `2.5` used to fail later in `range()`. | crash guard | reproduced |
+| **coast_warp bound and collar docs.** The warp tapers only between `envelope_outer` and the ring, so that band slopes rather than sitting flat at −ring_depth. That contradicted the "flat collar" docs. At 0.15 it reaches about −64 m and is never land. The old bound (< `envelope_inner`, so up to 0.59) let land with cliffs of up to about 570 m form there from about 0.25. | your decision | reproduced |
+| One `spill_surface` helper (the ocean pinned at sea level) shared by `initial_h`, `kmax_sweep` and `terrain_stats`. They used two conventions, which agreed only because of the partition rule. A closed-form test was added. | | |
+| `terrain_stats`: land is now the active set, the same set as the basin statistics. An empty anisotropy bin gives NaN instead of inf. `--sweep FIELD` with no values is now an error, and an unknown field already was. Numbers in this doc are unchanged. | | |
+| `kmax_sweep --prefill` is now `--prefill/--no-prefill`, consistent with the other scripts. | | |
+| The noise docstring notes the 256-wavelength period per octave. | | |
+| The ring test is renamed, since it checks the ring and not a flat collar. | | |
+
+The coast_warp fix, for your decision:
+- You chose to cap it at `MAX_COAST_WARP = 0.2`. There's no land beyond `envelope_outer` up to
+  0.175 for seeds 0–2.
+- The docs now say only the ring bed is exact.
+- The default terrain is unchanged.
+
+**Accepted as is:**
+- **Viewer stop rule:** it is checked at construction and fires once. A run that's already steady
+  opens paused, which is intended. Re-ticking "run" continues, and the rule isn't re-armed.
+- **Viewer cost:** `first_steady` is recomputed per new frame, O(n²) over a run. That's negligible
+  at these run lengths, and the same trade-off as Step 7's until-steady.
+- **Leftover bool flags:** `terrain_render.py`, `partition_render.py`, `kmax_sweep.py` and
+  `terrain_stats.py` still create flags with `type=type(default)`. Nothing breaks, since
+  TerrainConfig and PartitionConfig have no bool fields. Handle it if one is ever added.
+- **kmax_sweep's HydroConfig:** it builds the config from only K_max, rain and prefill. It's a
+  sweep tool, not a general runner.
+- **No numpy version floor:** `pyproject.toml` doesn't set one, though `Generator.spawn` needs
+  numpy ≥ 1.25. The lockfile pins 2.5.4.
+- **Closed-form noise test:** its table maps corners (1,0) and (0,1) to the same gradient. The
+  cross-boundary continuity test catches inconsistent corner indexing.
+
+**Tests:** 151 pass, up from 119 on main. The fixes don't touch any trajectory, so the run
+numbers above stand. The `cone_lake` regression sweep and the `terrain_stats` table were re-run
+after the `spill_surface` change and came out identical.

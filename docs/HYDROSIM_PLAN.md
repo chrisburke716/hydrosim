@@ -116,10 +116,11 @@ Each step has a concrete "done" test. Do not proceed until it passes.
 
 ## 7. Provisional or empirical (do not over-engineer)
 
-- K_max (5×10³ m²/s, confirmed by the step-7 sweep on analytic terrain; revisit on real terrain)
+- K_max (5×10³ m²/s, confirmed by the step-7 and step-8 sweeps on analytic and real terrain)
   and floor mode (not distinguishable under uniform rain, step 5).
 - Steady-state criterion: chosen in step 7, global mass balance < 1e-3 over ~1 h (DECISIONS §8).
-- Terrain generator: first candidate only; will be revisited.
+- Terrain generator: first candidate only (`ridged`, step 8: ridged fBm × dome × envelope);
+  will be revisited. Lake-rich terrain needs `prefill` to reach steady state in days.
 - Closed-basin sink (evaporation/infiltration): hook left in, not built.
 - Rain patterns beyond uniform: interface supports them, **v1 implements uniform only.**
 
