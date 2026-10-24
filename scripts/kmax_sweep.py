@@ -70,6 +70,8 @@ def main() -> None:
     parser.add_argument("--runs-root", default=RecordConfig.root)
     parser.add_argument("--plot", default=None, help="PNG path for the overlay plot")
     parser.add_argument("--n-lakes", type=int, default=3, help="largest closed basins to report")
+    parser.add_argument("--prefill", action="store_true",
+                        help="start with closed basins full (HydroConfig.prefill)")
     args = parser.parse_args()
 
     mesh = build_mesh(MeshConfig(mesh_seed=args.seed, r=args.r, R=args.R))
@@ -92,7 +94,7 @@ def main() -> None:
 
     results = []
     for K_max in args.K_max:
-        hydro = HydroConfig(K_max=float(K_max), rain_mm_hr=args.rain_mm_hr)
+        hydro = HydroConfig(K_max=float(K_max), rain_mm_hr=args.rain_mm_hr, prefill=args.prefill)
         rain = UniformRain(hydro.rain_mm_hr, hydro.rain_ramp_s)
         sim, recorder = open_run(mesh, terrain, partition, hydro, rain, record)
         k0, steps0, t0 = sim.k, sim.steps, time.perf_counter()
