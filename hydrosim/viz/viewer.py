@@ -41,7 +41,9 @@ def water_arrays(
     log10 h is -inf where h = 0.
     """
     h = np.where(dirichlet, sea_level - z, 0.0)
-    h[active_idx] = h_active
+    # Clamp: the limiter guarantees h >= 0 only to roundoff, and log10 of a -1e-19
+    # would turn alpha into NaN.
+    h[active_idx] = np.maximum(h_active, 0.0)
     eta = np.where(dirichlet, sea_level, z + h)
     with np.errstate(divide="ignore"):
         log_h = np.log10(h)

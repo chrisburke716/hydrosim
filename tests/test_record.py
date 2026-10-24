@@ -138,3 +138,10 @@ def test_run_key_covers_the_parameter_set(tiers, mesh):
 def test_record_config_rejects_bad_interval(interval):
     with pytest.raises(ValueError):
         RecordConfig(frame_interval_s=interval)
+
+
+def test_append_rejects_out_of_order_frame(tiers):
+    """A frame that isn't the next row (e.g. a stale Simulation) must not be written."""
+    sim, rec = open_run(*tiers, HYDRO, _rain(), RecordConfig(frame_interval_s=FRAME))
+    with rec, pytest.raises(ValueError, match="expected frame 1"):
+        rec.append(sim.initial_frame(), sim.checkpoint())

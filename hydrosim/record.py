@@ -62,7 +62,7 @@ def run_key(
         partition_key=partition.key,
         stepper_code_version=_STEPPER_CODE_VERSION,
         rain=type(rain).__name__,
-        frame_interval=frame_interval,
+        frame_interval=float(frame_interval),  # 600 and 600.0 must key the same run
         **dataclasses.asdict(hydro),
     )
 
@@ -91,8 +91,11 @@ class Recorder:
     """Appends frames to one run directory. Use open_run() rather than constructing
     directly; close() (or use as a context manager) when done."""
 
-    def __init__(self, run_dir: Path, n_active: int, active_idx: np.ndarray) -> None:
+    def __init__(
+        self, run_dir: Path, n_active: int, active_idx: np.ndarray, next_k: int
+    ) -> None:
         self.run_dir = Path(run_dir)
+        self.next_k = next_k  # frame index the next append must carry (= rows on disk)
         self.n_active, self.active_idx = n_active, active_idx
         self._frames = open(self.run_dir / "frames.f32", "ab")
         self._scalars = open(self.run_dir / "scalars.f64", "ab")
@@ -102,6 +105,8 @@ class Recorder:
         must be the Simulation state at this same frame)."""
         if checkpoint.k != frame.k:
             raise ValueError(f"checkpoint is frame {checkpoint.k}, frame is {frame.k}")
+        if frame.k != self.next_k:
+            raise ValueError(f"expected frame {self.next_k}, got {frame.k}")
         self._frames.write(frame.h[self.active_idx].astype(np.float32).tobytes())
         self._frames.flush()
         row = np.array([getattr(frame, name) for name in SCALARS], dtype=np.float64)
@@ -110,8 +115,10 @@ class Recorder:
         tmp = self.run_dir / "head.tmp.npz"
         np.savez(tmp, **dataclasses.asdict(checkpoint))
         os.replace(tmp, self.run_dir / "head.npz")  # atomic: never a half-written head
+        self.next_k += 1
 
     def close(self) -> None:
+        """Close the row files (appends after this fail)."""
         self._frames.close()
         self._scalars.close()
 
@@ -167,7 +174,7 @@ def open_run(
                 raise ValueError(f"{path}: fewer rows than the head checkpoint (frame {start.k})")
             os.truncate(path, n_rows * row_bytes)
         sim = Simulation(problem, hydro, rain, record.frame_interval_s, start=start)
-        return sim, Recorder(run_dir, n_active, problem.active_idx)
+        return sim, Recorder(run_dir, n_active, problem.active_idx, next_k=n_rows)
 
     # No head: a fresh run, or one that died before frame 0 completed -- start over.
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -199,7 +206,7 @@ def open_run(
         sea_level=np.float64(problem.sea_level),
     )
     sim = Simulation(problem, hydro, rain, record.frame_interval_s)
-    recorder = Recorder(run_dir, n_active, problem.active_idx)
+    recorder = Recorder(run_dir, n_active, problem.active_idx, next_k=0)
     recorder.append(sim.initial_frame(), sim.checkpoint())
     return sim, recorder
 
@@ -241,10 +248,12 @@ class Recording:
 
     @property
     def n_frames(self) -> int:
+        """Complete frames visible as of the last refresh()."""
         return self.h.shape[0]
 
     @property
     def frame_interval(self) -> float:
+        """Simulated time between frames (s)."""
         return float(self.meta["frame_interval"])
 
     def to_run_result(self) -> RunResult:

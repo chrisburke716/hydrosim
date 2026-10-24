@@ -23,6 +23,7 @@ w K alpha (eta_j - eta_i) rather than as the matvec C eta - rowsum(C) eta that
 DECISIONS #3 sketches: the matvec form rounds sum(c eta) and sum(c) eta
 differently and so is not exactly zero on a flat surface.
 """
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -419,6 +420,7 @@ class Simulation:
 
     @property
     def t(self) -> float:
+        """Simulated time of the current state (s), k * frame_interval exactly."""
         return self.k * self.frame_interval
 
     def initial_frame(self) -> Frame:
@@ -433,6 +435,8 @@ class Simulation:
         )
 
     def checkpoint(self) -> Checkpoint:
+        """The current state as a Checkpoint (copies), from which a new Simulation
+        continues bit-identically."""
         return Checkpoint(
             k=self.k, h=self.h.copy(), total_in=self.total_in,
             total_out=self.total_out, steps=self.steps, q_prev=self.q_prev.copy(),
@@ -506,19 +510,27 @@ def run(
         )
     sim = Simulation(problem, config, rain, frame_interval, h0=h0)
     n_frames = int(np.ceil(t_end / frame_interval - 1e-9)) + 1
-    frames = [sim.initial_frame()] + [sim.advance() for _ in range(n_frames - 1)]
-    return frames_to_result(frames, problem.active_idx)
+    act = problem.active_idx
+    h = np.empty((n_frames, len(act)), dtype=np.float32)
+    frames = []
+    for k in range(n_frames):
+        frame = sim.initial_frame() if k == 0 else sim.advance()
+        h[k] = frame.h[act]
+        # Keep only the scalars: holding every frame's (N,) float64 h would cost ~5x
+        # the float32 array.
+        frames.append(dataclasses.replace(frame, h=None))
+    return frames_to_result(frames, act, h)
 
 
-def frames_to_result(frames: list[Frame], active_idx: np.ndarray) -> RunResult:
-    """Stack Frames (k = 0, 1, ...) into a RunResult (h cast to float32 on active
-    vertices, as recorded)."""
+def frames_to_result(frames: list[Frame], active_idx: np.ndarray, h: np.ndarray) -> RunResult:
+    """Collect the scalars of Frames k = 0, 1, ... into a RunResult with the given
+    (n_frames, n_active) float32 depth array."""
     def col(name: str, dtype=float) -> np.ndarray:
         return np.array([getattr(f, name) for f in frames], dtype=dtype)
 
     return RunResult(
         t=col("t"),
-        h=np.stack([f.h[active_idx] for f in frames]).astype(np.float32),
+        h=h,
         storage=col("storage"),
         cum_in=col("cum_in"),
         cum_out=col("cum_out"),
