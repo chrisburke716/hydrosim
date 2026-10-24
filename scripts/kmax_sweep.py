@@ -6,7 +6,8 @@ For each --K-max value, opens (or resumes) the recorded run of --generator (defa
 cone_lake, which fills, spills at ~17 h and then carries throughflow) and extends it
 to --t-end-hr. Wall time covers only the frames this invocation advanced; resumed
 frames are reported as cached. Per run it reports substeps, the stiffness bound,
-ms per substep, the spill time (first frame with Q_out >= 99.9% of Q_in), and at the
+ms per substep, t_99.9 (the first frame with Q_out >= 99.9% of Q_in: the lake has
+spilled and its throughflow settled; the spill itself is earlier), and at the
 last frame the lake level and tilt (max - min eta over the closed basin from a
 priority flood of z) and Q_out / Q_in. --plot overlays the hydrographs, lake level,
 tilt and diffusive bound against time.
@@ -104,7 +105,7 @@ def main() -> None:
             "K_max": K_max, "t": t, "q_out": q_out, "eta": eta, "tilt": tilt,
             "bound": s["dt_bound_min"], "steps": int(s["n_steps"][-1]),
             "cached_frames": k0, "wall": wall, "new_steps": new_steps,
-            "t_spill": t[spilled[0] + 1] / 3600 if len(spilled) else np.nan,
+            "t_999": t[spilled[0] + 1] / 3600 if len(spilled) else np.nan,
             "out_in": q_out[-1] / q_in[-1],
         })
         r = results[-1]
@@ -113,13 +114,13 @@ def main() -> None:
         print(f"K_max={K_max:>7g}: {r['steps']} substeps (frames 0-{k0} cached), {timing}", flush=True)
 
     hdr = (f"{'K_max':>7} {'substeps':>9} {'/day':>8} {'min bound s':>11} {'ms/step':>7} "
-           f"{'spill h':>7} {'lake eta m':>11} {'tilt m':>8} {'Qout/Qin':>9}")
+           f"{'t_99.9 h':>8} {'lake eta m':>11} {'tilt m':>8} {'Qout/Qin':>9}")
     print("\n" + hdr)
     days = args.t_end_hr / 24.0
     for r in results:
         ms = f"{1e3 * r['wall'] / r['new_steps']:.3f}" if r["new_steps"] else "cached"
         print(f"{r['K_max']:>7g} {r['steps']:>9} {r['steps'] / days:>8.0f} "
-              f"{np.nanmin(r['bound']):>11.3g} {ms:>7} {r['t_spill']:>7.2f} "
+              f"{np.nanmin(r['bound']):>11.3g} {ms:>7} {r['t_999']:>8.2f} "
               f"{r['eta'][-1]:>11.4f} {r['tilt'][-1]:>8.4f} {r['out_in']:>9.6f}")
 
     if args.plot:

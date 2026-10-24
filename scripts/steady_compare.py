@@ -6,7 +6,11 @@ first drops below each --tols value (what --until-steady would stop on), and a
 "truth" time -- the first frame from which the ~1 h windowed Q_out stays within
 --truth-rel of its final value. Truth needs a run that actually ended steady (final
 windowed Q_out within 1% of Q_in); otherwise (a closed basin still filling) it is
-n/a. A crossing before truth is a premature stop. --plot draws one panel per run.
+n/a. A second, field-level truth ("h truth") is the first frame from which
+||h_k - h_final||_2 / ||h_final||_2 stays <= --truth-rel, from the recorded depth
+frames (independent of the outlet: the mass criterion and the Q_out truth are nearly
+the same quantity). A crossing before the later of the two truths is flagged as
+premature (*). --plot draws one panel per run.
 """
 import argparse
 from pathlib import Path
@@ -42,6 +46,15 @@ def truth_frame(s: dict, w: int, rel: float) -> int | None:
     return int(bad[-1] + 1) if len(bad) else 0
 
 
+def h_truth_frame(rec: Recording, rel: float) -> int:
+    """First frame k with ||h_j - h_final|| <= rel * ||h_final|| for every j >= k."""
+    final = np.asarray(rec.h[-1], dtype=float)
+    norm = np.linalg.norm(final)
+    dist = np.array([np.linalg.norm(np.asarray(row, dtype=float) - final) for row in rec.h])
+    bad = np.flatnonzero(dist > rel * norm)
+    return int(bad[-1] + 1) if len(bad) else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Steady-state criteria comparison")
     parser.add_argument("runs", nargs="+", help="run directories (runs/<key>)")
@@ -51,9 +64,9 @@ def main() -> None:
     args = parser.parse_args()
 
     recs = [Recording(Path(r)) for r in args.runs]
-    print(f"crossing time (h) of each criterion below tol; truth = windowed Q_out within "
-          f"{args.truth_rel:g} of final; * = before truth (premature)")
-    print(f"{'run':<34} {'end h':>6} {'truth h':>7} " + " ".join(
+    print(f"crossing time (h) of each criterion below tol; Q / h truth = windowed Q_out / "
+          f"depth field within {args.truth_rel:g} of final; * = before the later truth (premature)")
+    print(f"{'run':<34} {'end h':>6} {'Q truth':>7} {'h truth':>7} " + " ".join(
         f"{c + ' ' + format(tol, 'g'):>11}" for c in steady.CRITERIA for tol in args.tols))
     labels, panels = [], []
     for rec in recs:
@@ -63,7 +76,9 @@ def main() -> None:
         fi = rec.frame_interval
         w = steady.window_frames(fi)
         th = s["t"] / 3600.0
-        k_truth = truth_frame(s, w, args.truth_rel)
+        k_q = truth_frame(s, w, args.truth_rel)
+        k_h = h_truth_frame(rec, args.truth_rel) if k_q is not None else None
+        k_truth = None if k_q is None else max(k_q, k_h)
         label = (f"{cfg['terrain']['generator']} {cfg['hydro']['rain_mm_hr']:g}mm/h "
                  f"K{cfg['hydro']['K_max']:g}")
         cells = []
@@ -77,7 +92,8 @@ def main() -> None:
                     continue
                 flag = "*" if k_truth is not None and hits[0] < k_truth else " "
                 cells.append(f"{th[hits[0]]:>10.2f}{flag}")
-        truth = f"{th[k_truth]:>7.2f}" if k_truth is not None else f"{'n/a':>7}"
+        truth = (f"{th[k_q]:>7.2f} {th[k_h]:>7.2f}" if k_q is not None
+                 else f"{'n/a':>7} {'n/a':>7}")
         print(f"{label:<34} {th[-1]:>6.1f} {truth} " + " ".join(cells))
         labels.append(label)
         panels.append((th, series, None if k_truth is None else th[k_truth]))
