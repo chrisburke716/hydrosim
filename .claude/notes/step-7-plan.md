@@ -25,6 +25,16 @@ Your decisions:
 
 ## 1. numba kernel (`hydrosim/hydro/kernel.py`, new)
 
+> **Implementation note (2026-10-24): bit-identical, so no version bump.** The plan below
+> expected roundoff-level differences and a bump to `_STEPPER_CODE_VERSION` 3. Instead, the
+> kernels compute K/v once per undirected edge but accumulate every per-row sum sequentially in
+> CSR entry order, exactly as numpy's `bincount` does. Q_in and Q_out (numpy pairwise sums)
+> stay in numpy. That makes the numba path **bit-identical** to the reference:
+> - The oracle tests assert equality.
+> - A fresh 12 h `cone_pit` recording matches the step-6 numpy recording byte for byte.
+>
+> So `_STEPPER_CODE_VERSION` stays 2 and existing runs remain valid to extend.
+
 - **Edge list, built once per `Problem`** (new field `edges`, built in both constructors):
   - the undirected active edges e = (i, j) with i < j, taken from the CSR entries with
     `edge_mask` and `rows < indices`

@@ -29,7 +29,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydrosim.config import HydroConfig
-from hydrosim.hydro.conductance import EdgeFlow, edge_conductance
+from hydrosim.hydro import kernel
+from hydrosim.hydro.conductance import _SQRT_S_EPS, EdgeFlow, edge_conductance
 from hydrosim.hydro.partition import (
     PartitionState,
     active_edges,
@@ -63,6 +64,8 @@ class Problem:
     dirichlet: (N,) bool; active_idx: ascending non-Dirichlet indices.
     edge_mask: (nnz,) Tier C active-edge mask.
     sea_level: eta pinned on Dirichlet vertices (m).
+    edges: the active edges as an undirected list for the numba kernels
+        (hydro.kernel.EdgeList); derived from rows, indices, d and edge_mask.
     """
 
     points: np.ndarray
@@ -77,6 +80,7 @@ class Problem:
     active_idx: np.ndarray
     edge_mask: np.ndarray
     sea_level: float
+    edges: kernel.EdgeList
 
     @classmethod
     def from_arrays(
@@ -99,6 +103,7 @@ class Problem:
         active = ~dirichlet
         _check_active_areas(A, active)
         edge_mask = active_edges(dirichlet, rows, indices)
+        d = _edge_lengths(points, rows, indices, edge_mask)
         return cls(
             points=points,
             z=z,
@@ -106,12 +111,13 @@ class Problem:
             indptr=indptr,
             indices=indices,
             rows=rows,
-            d=_edge_lengths(points, rows, indices, edge_mask),
+            d=d,
             w=w,
             dirichlet=dirichlet,
             active_idx=np.flatnonzero(active),
             edge_mask=edge_mask,
             sea_level=sea_level,
+            edges=kernel.build_edge_list(rows, indices, d, edge_mask, len(z)),
         )
 
     @classmethod
@@ -128,6 +134,8 @@ class Problem:
         indptr, indices = mesh.csr_pattern
         _check_active_areas(mesh.A, ~partition.dirichlet)
         rows = csr_rows(indptr)
+        mask = partition.active_edge_mask
+        d = _edge_lengths(mesh.points, rows, indices, mask)
         return cls(
             points=mesh.points,
             z=terrain.z,
@@ -135,12 +143,13 @@ class Problem:
             indptr=indptr,
             indices=indices,
             rows=rows,
-            d=_edge_lengths(mesh.points, rows, indices, partition.active_edge_mask),
+            d=d,
             w=mesh.w,
             dirichlet=partition.dirichlet,
             active_idx=partition.active_idx,
-            edge_mask=partition.active_edge_mask,
+            edge_mask=mask,
             sea_level=partition.config.sea_level,
+            edges=kernel.build_edge_list(rows, indices, d, mask, len(terrain.z)),
         )
 
 
@@ -391,6 +400,10 @@ class Simulation:
     k * frame_interval at frame boundaries, and rain depends only on t).
     dq_window: frames spanned by Frame.dq_rel_window, round(DQ_WINDOW_S /
     frame_interval) and at least 1.
+    backend: "numba" (hydro.kernel, the default) or "numpy" (the reference
+        functions above). Bit-identical by construction (tests/test_kernel.py), so
+        it is deliberately not a config field and not in the run key; "numpy" exists
+        for the benchmark and as the readable oracle.
     """
 
     def __init__(
@@ -401,13 +414,17 @@ class Simulation:
         frame_interval: float,
         h0: np.ndarray | None = None,
         start: Checkpoint | None = None,
+        backend: str = "numba",
     ) -> None:
+        if backend not in ("numba", "numpy"):
+            raise ValueError(f"unknown backend {backend!r}")
         if not frame_interval > 0.0:
             raise ValueError(f"need frame_interval > 0, got {frame_interval}")
         if h0 is not None and start is not None:
             raise ValueError("pass h0 or a checkpoint, not both")
         self.problem, self.config, self.rain = problem, config, rain
         self.frame_interval = frame_interval
+        self.backend = backend
         self.dq_window = max(1, round(DQ_WINDOW_S / frame_interval))
         act = problem.active_idx
         x, y = problem.points[act, 0], problem.points[act, 1]
@@ -437,6 +454,10 @@ class Simulation:
             self.steps, self.q_hist = start.steps, np.array(start.q_hist, dtype=float)
             if self.q_hist.ndim != 2 or len(self.q_hist) > self.dq_window:
                 raise ValueError("checkpoint q_hist doesn't match this frame interval")
+        n_edges = len(problem.edges.ei)
+        self._K_e, self._d_eta_e = np.empty(n_edges), np.empty(n_edges)
+        self._net = np.empty(len(problem.z))
+        self._floor_code = kernel.FLOOR_CODES[config.floor_mode]
 
     @property
     def t(self) -> float:
@@ -462,6 +483,42 @@ class Simulation:
             total_out=self.total_out, steps=self.steps, q_hist=self.q_hist.copy(),
         )
 
+    def _numpy_substep(self, h, t, remaining):
+        """Reference substep: (h_new, fluxes, stable bound, advective bound, dt)."""
+        problem, config, rain = self.problem, self.config, self.rain
+        eta = free_surface(problem, h)
+        flow: EdgeFlow = edge_conductance(
+            eta, h, problem.rows, problem.indices, problem.d, problem.edge_mask, config,
+        )
+        bound = stable_dt(problem, flow.K, config.cfl)
+        adv = advective_dt(problem, flow.v, config.cfl)
+        dt = min(bound, adv, rain.dt_cap(t), remaining)
+        h_new, fl = step(problem, h, eta, flow.K, rain.rate(t), dt)
+        return h_new, fl, bound, adv, dt
+
+    def _numba_substep(self, h, t, remaining):
+        """_numpy_substep via hydro.kernel, bit-identical. Q_in / Q_out stay numpy
+        sums (pairwise, as in step) over the kernel's per-vertex values."""
+        p, c, e = self.problem, self.config, self.problem.edges
+        bound, adv = kernel.edge_bounds(
+            h, p.z, p.dirichlet, p.sea_level, p.A, p.active_idx, p.indptr, p.w,
+            e.ei, e.ej, e.d, e.entry_edge, c.manning_n, c.K_max, self._floor_code,
+            c.h_min, _SQRT_S_EPS, c.cfl, self._K_e, self._d_eta_e,
+        )
+        dt = min(bound, adv, self.rain.dt_cap(t), remaining)
+        rain_rate = self.rain.rate(t)
+        h_new = np.empty_like(h)
+        n_limited = kernel.edge_flux(
+            h, p.A, p.active_idx, p.indptr, p.indices, p.w, e.entry_edge, e.entry_sign,
+            self._K_e, self._d_eta_e, rain_rate, dt, self._net, h_new,
+        )
+        fl = StepFluxes(
+            Q_in=float(np.sum(p.A[p.active_idx] * rain_rate)),
+            Q_out=float(np.sum(self._net[p.dirichlet])),
+            n_limited=int(n_limited),
+        )
+        return h_new, fl, bound, adv, dt
+
     def advance(self) -> Frame:
         """Integrate one frame interval with dt = min(stable_dt, advective_dt,
         rain.dt_cap(t), time to next frame) per substep (DECISIONS #3), recomputed
@@ -469,22 +526,15 @@ class Simulation:
         t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
         (nothing conducts yet, so both bounds are typically inf). The last substep is
         shortened so the frame lands exactly on (k + 1) * frame_interval."""
-        problem, config, rain = self.problem, self.config, self.rain
+        problem, config = self.problem, self.config
         h_state, h_start = self.h, self.h
         t, t_target = self.t, (self.k + 1) * self.frame_interval
         total_in, total_out, steps = self.total_in, self.total_out, self.steps
         lo, adv_lo, hi, lim = np.inf, np.inf, 0.0, 0
+        substep = self._numba_substep if self.backend == "numba" else self._numpy_substep
         while t < t_target:
-            eta = free_surface(problem, h_state)
-            flow: EdgeFlow = edge_conductance(
-                eta, h_state, problem.rows, problem.indices, problem.d,
-                problem.edge_mask, config,
-            )
             remaining = t_target - t
-            bound = stable_dt(problem, flow.K, config.cfl)
-            adv = advective_dt(problem, flow.v, config.cfl)
-            dt = min(bound, adv, rain.dt_cap(t), remaining)
-            h_state, fl = step(problem, h_state, eta, flow.K, rain.rate(t), dt)
+            h_state, fl, bound, adv, dt = substep(h_state, t, remaining)
             # Snap onto the frame time when this substep (nearly) reaches it, so
             # roundoff in t never spawns a spurious sliver substep.
             t = t_target if remaining - dt <= 1e-9 * self.frame_interval else t + dt
