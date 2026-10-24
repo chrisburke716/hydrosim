@@ -170,7 +170,8 @@ class StepFluxes:
 
 @dataclass(frozen=True)
 class RunResult:
-    """In-memory frames of one run (the memmap recorder is build step 6).
+    """In-memory frames of one run (run() / frames_to_result; the on-disk equivalent
+    is hydrosim.record).
 
     Per frame k (shape (n_frames,) unless noted), at t[k] = k * frame_interval:
     h: (n_frames, n_active) float32 depth on active vertices (DECISIONS #7).
@@ -186,6 +187,7 @@ class RunResult:
             flowed); whichever of the two is smaller is the one that bound.
         max_dt: largest dt actually taken (<= frame_interval by construction).
         max_limited: max n_limited.
+        max_dhdt, dq_rel: steady-state candidates, see Frame.
     active_idx: full-mesh index of each column of h.
     """
 
@@ -199,6 +201,8 @@ class RunResult:
     adv_bound_min: np.ndarray
     max_dt: np.ndarray
     max_limited: np.ndarray
+    max_dhdt: np.ndarray
+    dq_rel: np.ndarray
     active_idx: np.ndarray
 
 
@@ -301,61 +305,144 @@ def storage(problem: Problem, h: np.ndarray) -> float:
     return float(np.sum(problem.A[act] * h[act]))
 
 
-def run(
-    problem: Problem,
-    config: HydroConfig,
-    rain: Rain,
-    t_end: float,
-    frame_interval: float,
-    h0: np.ndarray | None = None,
-) -> RunResult:
-    """Integrate from t = 0 (dry start unless `h0`, shape (N,), given) to t_end (s), recording a
-    frame every `frame_interval` (s) of simulated time.
+def discharge(problem: Problem, h: np.ndarray, config: HydroConfig) -> np.ndarray:
+    """Per-entry discharge q_e = w K (eta_j - eta_i) (m^3/s into row i) at state h,
+    before the positivity limiter (a diagnostic, DECISIONS #8: the field whose
+    frame-to-frame change isolates "rivers settled"). 0 off the active-edge mask."""
+    eta = free_surface(problem, h)
+    flow = edge_conductance(
+        eta, h, problem.rows, problem.indices, problem.d, problem.edge_mask, config
+    )
+    return problem.w * flow.K * (eta[problem.indices] - eta[problem.rows])
 
-    Substeps take dt = min(stable_dt, advective_dt, rain.dt_cap(t), time to next
-    frame) (DECISIONS #3), recomputed every substep from the current Manning K and
-    velocity; rain.dt_cap
-    is the t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
-    (nothing conducts yet, so both bounds are typically inf). The last substep of each interval is
-    shortened so frames land exactly on k * frame_interval. t_end is rounded up to a
-    whole number of frames.
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """Everything needed to continue a run bit-identically from frame k (the float64
+    head the recorder keeps; frames themselves are float32).
+
+    k: frame index; t = k * frame_interval exactly. h: (N,) float64 depth, Dirichlet
+    vertices included. total_in, total_out: cumulative Q_in / Q_out integrals (m^3).
+    steps: cumulative substep count. q_prev: discharge(h) at frame k, the baseline
+    for the next frame's dq_rel.
     """
-    if not (frame_interval > 0.0 and t_end >= 0.0):
-        raise ValueError(
-            f"need frame_interval > 0 and t_end >= 0, got {frame_interval}, {t_end}"
+
+    k: int
+    h: np.ndarray
+    total_in: float
+    total_out: float
+    steps: int
+    q_prev: np.ndarray
+
+
+@dataclass(frozen=True)
+class Frame:
+    """State and diagnostics at frame k (t = k * frame_interval).
+
+    h: (N,) float64 copy of the state. storage, cum_in, cum_out, n_steps: as in
+    RunResult. Over the substeps of the interval ending here (NaN for k = 0):
+    dt_bound_min, adv_bound_min, max_dt, max_limited (as in RunResult), and the
+    DECISIONS #8 steady-state candidates
+        max_dhdt: max over active vertices of |h_k - h_{k-1}| / frame_interval (m/s),
+            frame-averaged rather than per substep;
+        dq_rel: ||q_k - q_{k-1}|| / ||q_k|| (2-norms over entries, q = discharge),
+            NaN where ||q_k|| = 0. Windowing (~1 h) is left to consumers.
+    """
+
+    k: int
+    t: float
+    h: np.ndarray
+    storage: float
+    cum_in: float
+    cum_out: float
+    n_steps: int
+    dt_bound_min: float
+    adv_bound_min: float
+    max_dt: float
+    max_limited: int
+    max_dhdt: float
+    dq_rel: float
+
+
+class Simulation:
+    """Frame-at-a-time Tier D integrator: the mutable runtime state of one run.
+
+    Starts from `h0` (shape (N,); default the dry start initial_h) at frame 0, or
+    from a Checkpoint (then h0 must be None). advance() integrates exactly one
+    frame interval; consecutive advance() calls, and a checkpoint() / resume pair,
+    give bit-identical results to an uninterrupted run (t is always
+    k * frame_interval at frame boundaries, and rain depends only on t).
+    """
+
+    def __init__(
+        self,
+        problem: Problem,
+        config: HydroConfig,
+        rain: Rain,
+        frame_interval: float,
+        h0: np.ndarray | None = None,
+        start: Checkpoint | None = None,
+    ) -> None:
+        if not frame_interval > 0.0:
+            raise ValueError(f"need frame_interval > 0, got {frame_interval}")
+        if h0 is not None and start is not None:
+            raise ValueError("pass h0 or a checkpoint, not both")
+        self.problem, self.config, self.rain = problem, config, rain
+        self.frame_interval = frame_interval
+        act = problem.active_idx
+        x, y = problem.points[act, 0], problem.points[act, 1]
+        rain.prepare(x, y, problem.z[act], problem.A[act])
+
+        if start is None:
+            h = initial_h(problem) if h0 is None else np.array(h0, dtype=float)
+        else:
+            h = np.array(start.h, dtype=float)
+        if h.shape != problem.z.shape or np.any(h < 0.0):
+            raise ValueError("h0 must have shape (N,) (full mesh) and be >= 0")
+        # Dirichlet h must stay sea_level - z: eta is pinned regardless, but gating reads
+        # h, so e.g. a zeroed ocean would silently stop donating.
+        if not np.allclose(h[problem.dirichlet], (problem.sea_level - problem.z)[problem.dirichlet]):
+            raise ValueError("h0 on Dirichlet vertices must equal sea_level - z")
+        self.h = h
+        if start is None:
+            self.k, self.total_in, self.total_out, self.steps = 0, 0.0, 0.0, 0
+            self.q_prev = discharge(problem, h, config)
+        else:
+            self.k, self.total_in, self.total_out = start.k, start.total_in, start.total_out
+            self.steps, self.q_prev = start.steps, np.array(start.q_prev, dtype=float)
+
+    @property
+    def t(self) -> float:
+        return self.k * self.frame_interval
+
+    def initial_frame(self) -> Frame:
+        """Frame for the current state with no interval diagnostics (NaN), i.e.
+        frame 0 of a fresh run."""
+        nan = np.nan
+        return Frame(
+            k=self.k, t=self.t, h=self.h.copy(), storage=storage(self.problem, self.h),
+            cum_in=self.total_in, cum_out=self.total_out, n_steps=self.steps,
+            dt_bound_min=nan, adv_bound_min=nan, max_dt=nan, max_limited=0,
+            max_dhdt=nan, dq_rel=nan,
         )
-    act = problem.active_idx
-    x, y = problem.points[act, 0], problem.points[act, 1]
-    rain.prepare(x, y, problem.z[act], problem.A[act])
 
-    h_state = initial_h(problem) if h0 is None else np.array(h0, dtype=float)
-    if h_state.shape != problem.z.shape or np.any(h_state < 0.0):
-        raise ValueError("h0 must have shape (N,) (full mesh) and be >= 0")
-    # Dirichlet h must stay sea_level - z: eta is pinned regardless, but gating reads
-    # h, so e.g. a zeroed ocean would silently stop donating.
-    if not np.allclose(
-        h_state[problem.dirichlet], (problem.sea_level - problem.z)[problem.dirichlet]
-    ):
-        raise ValueError("h0 on Dirichlet vertices must equal sea_level - z")
-    n_frames = int(np.ceil(t_end / frame_interval - 1e-9)) + 1
+    def checkpoint(self) -> Checkpoint:
+        return Checkpoint(
+            k=self.k, h=self.h.copy(), total_in=self.total_in,
+            total_out=self.total_out, steps=self.steps, q_prev=self.q_prev.copy(),
+        )
 
-    t_arr = np.arange(n_frames) * frame_interval
-    h = np.empty((n_frames, len(act)), dtype=np.float32)
-    stor = np.empty(n_frames)
-    cum_in = np.zeros(n_frames)
-    cum_out = np.zeros(n_frames)
-    n_steps = np.zeros(n_frames, dtype=np.int64)
-    dt_bound_min = np.full(n_frames, np.nan)
-    adv_bound_min = np.full(n_frames, np.nan)
-    max_dt = np.full(n_frames, np.nan)
-    max_limited = np.zeros(n_frames, dtype=np.int64)
-
-    h[0] = h_state[act]
-    stor[0] = storage(problem, h_state)
-
-    t, total_in, total_out, steps = 0.0, 0.0, 0.0, 0
-    for k in range(1, n_frames):
-        t_target = t_arr[k]
+    def advance(self) -> Frame:
+        """Integrate one frame interval with dt = min(stable_dt, advective_dt,
+        rain.dt_cap(t), time to next frame) per substep (DECISIONS #3), recomputed
+        every substep from the current Manning K and velocity. rain.dt_cap is the
+        t_ramp / 10 onset cap, which is what bounds a dry start's first substeps
+        (nothing conducts yet, so both bounds are typically inf). The last substep is
+        shortened so the frame lands exactly on (k + 1) * frame_interval."""
+        problem, config, rain = self.problem, self.config, self.rain
+        h_state, h_start = self.h, self.h
+        t, t_target = self.t, (self.k + 1) * self.frame_interval
+        total_in, total_out, steps = self.total_in, self.total_out, self.steps
         lo, adv_lo, hi, lim = np.inf, np.inf, 0.0, 0
         while t < t_target:
             eta = free_surface(problem, h_state)
@@ -370,29 +457,71 @@ def run(
             h_state, fl = step(problem, h_state, eta, flow.K, rain.rate(t), dt)
             # Snap onto the frame time when this substep (nearly) reaches it, so
             # roundoff in t never spawns a spurious sliver substep.
-            t = t_target if remaining - dt <= 1e-9 * frame_interval else t + dt
+            t = t_target if remaining - dt <= 1e-9 * self.frame_interval else t + dt
             total_in += dt * fl.Q_in
             total_out += dt * fl.Q_out
             steps += 1
             lo, adv_lo = min(lo, bound), min(adv_lo, adv)
             hi, lim = max(hi, dt), max(lim, fl.n_limited)
 
-        h[k] = h_state[act]
-        stor[k] = storage(problem, h_state)
-        cum_in[k], cum_out[k], n_steps[k] = total_in, total_out, steps
-        dt_bound_min[k], adv_bound_min[k] = lo, adv_lo
-        max_dt[k], max_limited[k] = hi, lim
+        act = problem.active_idx
+        q = discharge(problem, h_state, config)
+        q_norm = float(np.linalg.norm(q))
+        dq_rel = float(np.linalg.norm(q - self.q_prev)) / q_norm if q_norm > 0.0 else np.nan
+        max_dhdt = float(np.max(np.abs(h_state[act] - h_start[act]), initial=0.0)) / self.frame_interval
+
+        self.k += 1
+        self.h, self.q_prev = h_state, q
+        self.total_in, self.total_out, self.steps = total_in, total_out, steps
+        return Frame(
+            k=self.k, t=t_target, h=h_state.copy(), storage=storage(problem, h_state),
+            cum_in=total_in, cum_out=total_out, n_steps=steps,
+            dt_bound_min=lo, adv_bound_min=adv_lo, max_dt=hi, max_limited=lim,
+            max_dhdt=max_dhdt, dq_rel=dq_rel,
+        )
+
+
+def run(
+    problem: Problem,
+    config: HydroConfig,
+    rain: Rain,
+    t_end: float,
+    frame_interval: float,
+    h0: np.ndarray | None = None,
+) -> RunResult:
+    """Integrate from t = 0 (dry start unless `h0`, shape (N,), given) to t_end (s),
+    recording a frame every `frame_interval` (s) of simulated time, in memory: a
+    Simulation driven for a fixed number of frames (see Simulation.advance for the
+    substep rule). t_end is rounded up to a whole number of frames.
+    """
+    if not (frame_interval > 0.0 and t_end >= 0.0):
+        raise ValueError(
+            f"need frame_interval > 0 and t_end >= 0, got {frame_interval}, {t_end}"
+        )
+    sim = Simulation(problem, config, rain, frame_interval, h0=h0)
+    n_frames = int(np.ceil(t_end / frame_interval - 1e-9)) + 1
+    frames = [sim.initial_frame()] + [sim.advance() for _ in range(n_frames - 1)]
+    return frames_to_result(frames, problem.active_idx)
+
+
+def frames_to_result(frames: list[Frame], active_idx: np.ndarray) -> RunResult:
+    """Stack Frames (k = 0, 1, ...) into a RunResult (h cast to float32 on active
+    vertices, as recorded)."""
+    def col(name: str, dtype=float) -> np.ndarray:
+        return np.array([getattr(f, name) for f in frames], dtype=dtype)
 
     return RunResult(
-        t=t_arr,
-        h=h,
-        storage=stor,
-        cum_in=cum_in,
-        cum_out=cum_out,
-        n_steps=n_steps,
-        dt_bound_min=dt_bound_min,
-        adv_bound_min=adv_bound_min,
-        max_dt=max_dt,
-        max_limited=max_limited,
-        active_idx=act,
+        t=col("t"),
+        h=np.stack([f.h[active_idx] for f in frames]).astype(np.float32),
+        storage=col("storage"),
+        cum_in=col("cum_in"),
+        cum_out=col("cum_out"),
+        n_steps=col("n_steps", np.int64),
+        dt_bound_min=col("dt_bound_min"),
+        adv_bound_min=col("adv_bound_min"),
+        max_dt=col("max_dt"),
+        max_limited=col("max_limited", np.int64),
+        max_dhdt=col("max_dhdt"),
+        dq_rel=col("dq_rel"),
+        active_idx=active_idx,
     )

@@ -10,7 +10,9 @@ from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
 from hydrosim.hydro.stepper import (
     Problem,
+    Simulation,
     advective_dt,
+    discharge,
     free_surface,
     initial_h,
     run,
@@ -282,6 +284,60 @@ def test_run_is_deterministic(dry_start_run):
     again = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     np.testing.assert_array_equal(again.h, res.h)
     np.testing.assert_array_equal(again.storage, res.storage)
+
+
+def test_simulation_resume_is_bit_identical(dry_start_run):
+    """3 frames, checkpoint, a fresh Simulation from it, 3 more == 6 straight
+    (the recorder's resume contract), and run() == collected advance() frames."""
+    problem, config, res = dry_start_run
+
+    def rain():
+        return UniformRain(config.rain_mm_hr, config.rain_ramp_s)
+
+    first = Simulation(problem, config, rain(), 600.0)
+    head = [first.initial_frame()] + [first.advance() for _ in range(3)]
+    resumed = Simulation(problem, config, rain(), 600.0, start=first.checkpoint())
+    frames = head + [resumed.advance() for _ in range(3)]
+    for k, frame in enumerate(frames):
+        assert frame.k == k and frame.t == res.t[k]
+        np.testing.assert_array_equal(frame.h[problem.active_idx].astype(np.float32), res.h[k])
+        assert frame.storage == res.storage[k] and frame.cum_out == res.cum_out[k]
+        assert frame.n_steps == res.n_steps[k]
+        np.testing.assert_array_equal(frame.dq_rel, res.dq_rel[k])
+
+
+def test_discharge_closed_form():
+    """eta = [1.1, 1.0, 3] on the chain (default Manning). Edge 0-1: donor 0, h = 1,
+    S = 0.01 -> K = 1 / 0.0035 (as test_conductance), q into row 0 = w K (1.0 - 1.1)
+    = -57.142857..., antisymmetric. Edge 1-2: the ocean (h = 13) donates down
+    S = 0.2, K = 13^(5/3) / (0.035 sqrt 0.2) ~ 4592 (just under K_max), so
+    q into 1 = 2 * K * 2 ~ 1.84e4 and into 2 the negative (the entry is active: one
+    endpoint is non-Dirichlet)."""
+    problem = _chain_problem(z0=0.1)
+    q = discharge(problem, np.array([1.0, 1.0, 13.0]), HydroConfig())
+    q_sea = 4.0 * 13.0 ** (5 / 3) / (0.035 * np.sqrt(0.2))
+    np.testing.assert_allclose(q, [-0.2 / 0.0035, 0.2 / 0.0035, q_sea, -q_sea], rtol=1e-9)
+
+
+def test_frame_steady_state_scalars(dry_start_run):
+    """max_dhdt and dq_rel recomputed independently from consecutive float64 frame
+    states."""
+    problem, config, _ = dry_start_run
+    sim = Simulation(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 600.0)
+    frames = [sim.initial_frame()] + [sim.advance() for _ in range(3)]
+    assert np.isnan(frames[0].max_dhdt) and np.isnan(frames[0].dq_rel)
+    act = problem.active_idx
+    for prev, cur in zip(frames, frames[1:]):
+        q0, q1 = discharge(problem, prev.h, config), discharge(problem, cur.h, config)
+        assert cur.dq_rel == pytest.approx(np.linalg.norm(q1 - q0) / np.linalg.norm(q1), rel=1e-12)
+        assert cur.max_dhdt == pytest.approx(np.abs(cur.h[act] - prev.h[act]).max() / 600.0, rel=1e-12)
+
+
+def test_simulation_rejects_h0_and_checkpoint(dry_start_run):
+    problem, config, _ = dry_start_run
+    sim = Simulation(problem, config, UniformRain(1.0), 600.0)
+    with pytest.raises(ValueError, match="not both"):
+        Simulation(problem, config, UniformRain(1.0), 600.0, h0=sim.h, start=sim.checkpoint())
 
 
 def test_run_rejects_dry_ocean_h0(dry_start_run):
