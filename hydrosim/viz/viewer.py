@@ -10,7 +10,12 @@ advances the simulation one frame, appends it to the recording and (when followi
 draws it. Thread only if the loop visibly stutters (#7). Without a live simulation
 (replay) the tick just re-reads the recording every few seconds, so another process
 writing the run can be watched.
+
+Keys: Left/Right step one frame (Shift: 10), Home/End (fn+Left/Right on a Mac
+keyboard) jump to the first/last frame, End re-following the live head. Up/Down stay pyvista's zoom.
 """
+from collections.abc import Callable
+
 import numpy as np
 import pyvista as pv
 from matplotlib import colormaps
@@ -70,6 +75,10 @@ class Viewer:
         tick (while "run" is on, until t_end) and appends to recorder. Either way
         "follow live" pins the view to the newest frame; scrubbing off it unpins.
     exag: vertical exaggeration applied to z and eta for display.
+    stop: optional live-run stop rule, recording -> first stopping frame or None
+        (e.g. steady.first_steady). Checked after every new frame until it first
+        fires; then the run pauses and the frame is reported. Re-ticking "run"
+        continues past it.
     """
 
     def __init__(
@@ -81,11 +90,13 @@ class Viewer:
         t_end: float | None = None,
         exag: float = 10.0,
         off_screen: bool = False,
+        stop: Callable[[Recording], int | None] | None = None,
     ) -> None:
         if (sim is None) != (recorder is None):
             raise ValueError("pass both sim and recorder for a live run, or neither")
         self.rec, self.sim, self.recorder = recording, sim, recorder
         self.t_end, self.exag = t_end, exag
+        self.stop, self.stop_frame = stop, None
         self.running = sim is not None
         self.follow = True
         self.k = recording.n_frames - 1
@@ -109,7 +120,7 @@ class Viewer:
             fmt="%.0f", interaction_event="always", pointa=(0.1, 0.1), pointb=(0.55, 0.1),
         )
         if sim is not None:
-            self.plotter.add_checkbox_button_widget(
+            self.run_button = self.plotter.add_checkbox_button_widget(
                 self._on_run, value=True, position=(10, 260), size=30
             )
             self.plotter.add_text("run", position=(48, 264), font_size=10, name="run_label")
@@ -117,7 +128,12 @@ class Viewer:
             self._on_follow, value=True, position=(10, 220), size=30
         )
         self.plotter.add_text("follow live", position=(48, 224), font_size=10, name="follow_label")
+        self.plotter.add_key_event("Left", lambda: self._on_arrow(-1))
+        self.plotter.add_key_event("Right", lambda: self._on_arrow(+1))
+        self.plotter.add_key_event("Home", lambda: self._goto(0))
+        self.plotter.add_key_event("End", self._follow_head)
         self.show_frame(self.k)
+        self._check_stop()
 
     # --- drawing ---------------------------------------------------------------
 
@@ -177,13 +193,43 @@ class Viewer:
     # --- callbacks -------------------------------------------------------------
 
     def _on_slider(self, value: float) -> None:
-        # Clamp first: with one frame the slider range is padded to [0, 1].
-        k = int(np.clip(round(value), 0, self.rec.n_frames - 1))
-        if k != self.k:
-            if k != self.rec.n_frames - 1:
-                self.follow = False
-                self.follow_button.GetRepresentation().SetState(0)  # keep the box in sync
-            self.show_frame(k)
+        self._goto(round(value), from_slider=True)
+
+    def _goto(self, k: int, from_slider: bool = False) -> None:
+        """Show frame k (clamped: with one frame the slider range is padded to
+        [0, 1]); leaving the head unpins "follow live"."""
+        k = int(np.clip(k, 0, self.rec.n_frames - 1))
+        if k == self.k:
+            return
+        if k != self.rec.n_frames - 1:
+            self.follow = False
+            self.follow_button.GetRepresentation().SetState(0)  # keep the box in sync
+        if not from_slider:
+            self._set_slider(k)
+        self.show_frame(k)
+        self.plotter.render()
+
+    def _on_arrow(self, direction: int) -> None:
+        step = 10 if self.plotter.iren.interactor.GetShiftKey() else 1
+        self._goto(self.k + direction * step)
+
+    def _check_stop(self) -> None:
+        """Pause the live run the first time the stop rule fires."""
+        if self.stop is None or self.stop_frame is not None:
+            return
+        k = self.stop(self.rec)
+        if k is None:
+            return
+        self.stop_frame = k
+        if self.sim is not None:
+            self.running = False
+            self.run_button.GetRepresentation().SetState(0)
+        t = self.rec.scalars["t"][k] / 3600.0
+        self.plotter.add_text(
+            f"steady at frame {k}, t = {t:.2f} h" + (" (run paused)" if self.sim else ""),
+            position="upper_right",
+            font_size=10, name="stop",
+        )
 
     def _on_run(self, state: bool) -> None:
         self.running = state
@@ -194,6 +240,11 @@ class Viewer:
             self.plotter.remove_actor("head")
             self._set_slider(self.rec.n_frames - 1)
             self.show_frame(self.rec.n_frames - 1)
+
+    def _follow_head(self) -> None:
+        self.follow_button.GetRepresentation().SetState(1)
+        self._on_follow(True)
+        self.plotter.render()
 
     def _set_slider(self, k: int) -> None:
         rep = self.slider.GetRepresentation()
@@ -213,6 +264,7 @@ class Viewer:
         n = self.rec.refresh()
         if n == old:
             return
+        self._check_stop()
         self._set_slider(n - 1 if self.follow else self.k)
         if self.follow:
             self.show_frame(n - 1)

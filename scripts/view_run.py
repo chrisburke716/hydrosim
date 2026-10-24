@@ -7,6 +7,8 @@ the slider scrubs recorded frames; "run" advances the simulation one frame per r
 tick (appending to the recording); "follow live" pins the view to the newest frame.
 Dragging the slider off the head unpins it. --replay shows the recording without
 simulating (it must already exist); --screenshot renders one frame off-screen.
+--until-steady pauses the live run at the first steady frame (steady.first_steady,
+as hydro_run.py --until-steady); --t-end-hr stays a cap. Keys: see viz/viewer.py.
 """
 import argparse
 import dataclasses
@@ -18,8 +20,9 @@ from hydrosim.config import (
     RecordConfig,
     TerrainConfig,
 )
+from hydrosim.hydro import steady
 from hydrosim.hydro.partition import build_partition
-from hydrosim.hydro.rain import UniformRain
+from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
 from hydrosim.mesh.state import build_mesh
 from hydrosim.record import Recording, open_run, run_key
 from hydrosim.terrain.state import build_terrain
@@ -44,6 +47,10 @@ def main() -> None:
     parser.add_argument("--t-end-hr", type=float, default=None, help="stop advancing here")
     parser.add_argument("--exag", type=float, default=10.0, help="vertical exaggeration")
     parser.add_argument("--replay", action="store_true", help="view only, don't simulate")
+    parser.add_argument("--until-steady", action="store_true",
+                        help="pause the live run at the first steady frame")
+    parser.add_argument("--steady-criterion", choices=steady.CRITERIA, default=steady.DEFAULT_CRITERION)
+    parser.add_argument("--steady-tol", type=float, default=steady.DEFAULT_TOL)
     parser.add_argument("--screenshot", type=str, default=None, help="PNG path (off-screen)")
     parser.add_argument("--frame", type=int, default=None, help="frame for --screenshot")
     args = parser.parse_args()
@@ -69,9 +76,18 @@ def main() -> None:
           f"{(recording.n_frames - 1) * recording.frame_interval / 3600:.2f} h")
 
     t_end = None if args.t_end_hr is None else args.t_end_hr * 3600.0
+    stop = None
+    if args.until_steady:
+        rain_m_s = mm_per_hr_to_m_per_s(hydro.rain_mm_hr)
+
+        def stop(rec: Recording) -> int | None:
+            return steady.first_steady(
+                rec.scalars, rec.frame_interval, rain_m_s, args.steady_criterion, args.steady_tol
+            )
+
     viewer = Viewer(
         mesh, recording, sim, recorder, t_end=t_end, exag=args.exag,
-        off_screen=args.screenshot is not None,
+        off_screen=args.screenshot is not None, stop=stop,
     )
     if args.screenshot:
         viewer.screenshot(args.screenshot, args.frame)
