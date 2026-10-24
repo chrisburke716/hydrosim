@@ -95,10 +95,11 @@ def save_snapshots(mesh: MeshState, res: RunResult, out_dir: Path) -> None:
 
 
 def save_timeseries(res: RunResult, path: str) -> None:
-    """Q_in/Q_out (frame-averaged), storage, mass error, and dt vs time."""
+    """Q_in/Q_out (frame-averaged), storage, mass error, dt, and the steady-state
+    candidates max |dh/dt| and dq_rel vs time."""
     t_hr = res.t / 3600.0
     dt_frame = np.diff(res.t)
-    fig, axes = plt.subplots(4, 1, figsize=(7, 9), sharex=True)
+    fig, axes = plt.subplots(5, 1, figsize=(7, 11), sharex=True)
     axes[0].plot(t_hr[1:], np.diff(res.cum_in) / dt_frame, label="Q_in")
     axes[0].plot(t_hr[1:], np.diff(res.cum_out) / dt_frame, label="Q_out")
     axes[0].set_ylabel("m³/s")
@@ -114,8 +115,12 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[3].plot(t_hr[1:], res.max_dt[1:], label="max dt taken")
     axes[3].set_yscale("log")
     axes[3].set_ylabel("dt (s)")
-    axes[3].set_xlabel("t (hr)")
     axes[3].legend()
+    axes[4].semilogy(t_hr[1:], res.max_dhdt[1:], label="max |dh/dt| (m/s)")
+    axes[4].semilogy(t_hr[1:], res.dq_rel[1:], label="dq_rel (per frame)")
+    axes[4].set_ylabel("steady-state")
+    axes[4].set_xlabel("t (hr)")
+    axes[4].legend()
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)
