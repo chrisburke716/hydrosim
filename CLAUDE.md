@@ -14,11 +14,12 @@ uv run pytest                              # run the test suite
 uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --help for args)
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
+uv run python scripts/terrain_stats.py         # Tier B stats per seed / --sweep FIELD v1 v2..: closed basins, volume, fill time, coast, anisotropy
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
-uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record); --until-steady (see --help)
-uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run; --replay to view only, --screenshot PNG (see --help)
+uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record); --until-steady; --prefill starts closed basins full (see --help)
+uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run (+ --until-steady); --replay, --screenshot PNG; ←/→ step (Shift ×10), Home/End
 uv run python scripts/benchmark_step.py        # per-substep cost vs N, numpy reference vs numba kernels
-uv run python scripts/kmax_sweep.py            # K_max convergence/cost on cone_lake (recorded, resumable; --plot PNG)
+uv run python scripts/kmax_sweep.py            # K_max convergence/cost, per-lake level/tilt; cone_lake default, --generator ridged --prefill for real terrain (--plot PNG)
 uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs Q_out / depth-field "truth" times per run
 ```
 
@@ -92,7 +93,9 @@ relevant constant, or stale cached arrays get served silently. Recorded runs (`.
 CWD-relative like the caches) key on `_STEPPER_CODE_VERSION` in `hydro/stepper.py` and are
 *resumed and extended* when the key matches — bump it for any change to the Tier D trajectory
 (stepper, conductance, rain, frame diagnostics), or new code silently appends to an old run.
-One writer per run (flock in `record.open_run`): don't point a live `view_run.py` at a run
+The converse also bites: adding a field to a config dataclass changes every key of that tier
+(step 8's TerrainConfig/HydroConfig fields orphaned every recorded run), so expect to re-run QA
+runs after one. One writer per run (flock in `record.open_run`): don't point a live `view_run.py` at a run
 `hydro_run.py` is writing — use `view_run.py --replay`, which re-reads the files every 2 s.
 
 **The numba kernels mirror a numpy reference, bit for bit.** `hydro/kernel.py` re-implements
@@ -109,7 +112,9 @@ of which would break that (numba's own `np.cbrt` relies on a local fastmath rewr
 reaches a true steady state. `cone_pit`'s sub-sea-level pit exists for the Tier C tests: it
 takes ~a simulated year to fill at 10 mm/hr, so it never spills in practice. `cone_lake` is
 a shallow basin that spills at ~17 h and then carries throughflow, so use it for anything
-lake- or K_max-related.
+lake- or K_max-related. `ridged` is the real terrain: 60-90 closed basins that take weeks
+to fill from rain, so pass `--prefill` for anything needing a steady state (a dry start
+doesn't reach one in practical time).
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
