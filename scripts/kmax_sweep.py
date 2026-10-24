@@ -6,7 +6,8 @@ For each --K-max value, opens (or resumes) the recorded run of --generator (defa
 cone_lake, which fills, spills at ~17 h and then carries throughflow) and extends it
 to --t-end-hr. Wall time covers only the frames this invocation advanced; resumed
 frames are reported as cached. Per run it reports substeps, the stiffness bound,
-ms per substep, t_99.9 (the first frame with Q_out >= 99.9% of Q_in: the lake has
+ms per substep (wall time / substeps, so it includes the per-frame recorder write and
+discharge diagnostic -- most visible at low K_max, where frames have few substeps), t_99.9 (the first frame with Q_out >= 99.9% of Q_in: the lake has
 spilled and its throughflow settled; the spill itself is earlier), and at the
 last frame the lake level and tilt (max - min eta over the closed basin from a
 priority flood of z) and Q_out / Q_in. --plot overlays the hydrographs, lake level,

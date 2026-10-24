@@ -9,6 +9,7 @@ import os
 
 import numpy as np
 import pytest
+from numba import njit
 
 from hydrosim.config import HydroConfig, PartitionConfig, TerrainConfig
 from hydrosim.hydro import kernel
@@ -140,9 +141,29 @@ def test_backends_give_identical_trajectories(wet_state):
         a, b = (s.advance() for s in sims)
         np.testing.assert_array_equal(a.h, b.h)
         for name in ("storage", "cum_in", "cum_out", "n_steps", "dt_bound_min",
-                     "adv_bound_min", "max_dt", "max_limited", "dq_rel"):
-            assert getattr(a, name) == getattr(b, name), name
+                     "adv_bound_min", "max_dt", "max_limited", "max_dhdt", "dq_rel",
+                     "dq_rel_window"):
+            np.testing.assert_array_equal(getattr(a, name), getattr(b, name), err_msg=name)
     assert b.max_limited > 0
+
+
+@njit
+def _numba_cbrt(x, out):
+    for i in range(len(x)):
+        out[i] = np.cbrt(x[i])
+
+
+def test_numba_cbrt_matches_numpy():
+    """Bit-identity rests on numba's np.cbrt being libm cbrt, as numpy's is: numba
+    lowers it as pow(x, 1/3) under a local fastmath flag that LLVM rewrites to cbrt.
+    pow(x, 1/3) itself differs in ~half of all last bits, so this fails loudly on any
+    platform where the rewrite doesn't happen. Spans the floored-depth range (h_f^2
+    from ~1e-30 up) and beyond."""
+    rng = np.random.default_rng(0)
+    x = np.concatenate([10.0 ** rng.uniform(-30, 4, 200_000), [0.0, 1e-300, 5e-324, 1.0, 8.0]])
+    out = np.empty_like(x)
+    _numba_cbrt(x, out)
+    np.testing.assert_array_equal(out, np.cbrt(x))
 
 
 def test_edge_list_maps_entries_to_their_edge(wet_state):

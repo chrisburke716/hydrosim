@@ -65,7 +65,9 @@ class Problem:
     edge_mask: (nnz,) Tier C active-edge mask.
     sea_level: eta pinned on Dirichlet vertices (m).
     edges: the active edges as an undirected list for the numba kernels
-        (hydro.kernel.EdgeList); derived from rows, indices, d and edge_mask.
+        (hydro.kernel.EdgeList); derived from rows, indices, d and edge_mask, so
+        build through the constructors -- dataclasses.replace of any of those would
+        leave it stale (and only the numba backend would notice).
     """
 
     points: np.ndarray
@@ -457,6 +459,10 @@ class Simulation:
         n_edges = len(problem.edges.ei)
         self._K_e, self._d_eta_e = np.empty(n_edges), np.empty(n_edges)
         self._net = np.empty(len(problem.z))
+        # Hoisted out of the substep: same arrays, same element order, so the numpy
+        # sums over them are unchanged.
+        self._A_act = problem.A[problem.active_idx]
+        self._dirichlet_idx = np.flatnonzero(problem.dirichlet)
         self._floor_code = kernel.FLOOR_CODES[config.floor_mode]
 
     @property
@@ -513,8 +519,8 @@ class Simulation:
             self._K_e, self._d_eta_e, rain_rate, dt, self._net, h_new,
         )
         fl = StepFluxes(
-            Q_in=float(np.sum(p.A[p.active_idx] * rain_rate)),
-            Q_out=float(np.sum(self._net[p.dirichlet])),
+            Q_in=float(np.sum(self._A_act * rain_rate)),
+            Q_out=float(np.sum(self._net[self._dirichlet_idx])),
             n_limited=int(n_limited),
         )
         return h_new, fl, bound, adv, dt

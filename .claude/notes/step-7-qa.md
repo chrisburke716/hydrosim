@@ -119,9 +119,12 @@ Two "truth" times are used:
 - **Q truth:** from then on, the windowed Q_out stays within 0.1% of its final value.
 - **h truth:** from then on, ‖h − h_final‖₂ / ‖h_final‖₂ ≤ 1e-3.
 
-Q truth is the later of the two in every run, so it is the yardstick below. It is close to what
-`mass` measures, which is why the independent h truth was added: it confirms that the depth field
-has already settled by the time the outlet has.
+Q truth is the later of the two in every run, so `*` below is judged against it. But Q truth is
+nearly the same test as `mass` at the same tolerance ("first crossing" against "stays within"
+for |Q_out − Q_in| / Q_in once rain is constant). So mass at 1e-3 matching it frame for frame is
+by construction, not evidence. The code review pointed this out, and the write-up originally
+leaned on it. **The independent evidence is h truth:** mass at 1e-3 fires after it in every open
+run (18.67 vs 16.83, 7.83 vs 6.83, 4.50 vs 3.67, 158.67 vs 152.00, 24.83 vs 23.50, 9.00 vs 8.50).
 
 Crossing times are in hours: the first frame where the criterion is below the tolerance, which is
 what `--until-steady` stops on. `*` marks a crossing before the truth time, i.e. a premature
@@ -138,7 +141,8 @@ stop.
 | cone_pit, 10 mm/h (closed) | 76.8 | n/a | n/a | — | — | — | — | — | — | 7.00 | 8.50 | — |
 
 What the comparison shows:
-- **mass < 1e-3 lands on the truth time in every open run** and is never premature.
+- **mass < 1e-3 is never premature:** in every open run it fires 0.5–7 h after the depth field
+  has settled (h truth). That it equals Q truth is by construction, as noted above.
   - At 1e-2 it is premature everywhere, by 0.5–6.3 h.
   - On the closed `cone_pit` it plateaus at the pit's capture fraction (0.059) and never fires.
     That is the honest answer, and `--t-end-hr` caps the run.
@@ -167,4 +171,57 @@ diagnostics. K_max = 5,000 is recorded as confirmed in DECISIONS §2 and PLAN §
 
 ## Code review
 
-_Placeholder: filled in after the independent review._
+An independent agent ran the built-in `/code-review` skill and then its own pass over
+`main...step-7-benchmark`. It cited `hydro_run.py` lines that don't exist (594, 636, 652, in a
+~290-line file), and corrected them itself. I re-checked its other citations and reproduced the
+load-bearing claims before acting.
+
+**Bit-identity held under attack.** A randomized probe covered 900 cases (300 random
+40-vertex systems × 3 floor modes), including:
+- negative w, `int32` indices and exact η ties
+- h exactly at h_min, and roundoff-negative h
+- Dirichlet rows, K_max 50 and 5e3, and dt at 50× the bound
+
+It found **0 mismatches**. No correctness bugs were found in `kernel.py`, `steady.py` or the
+`--until-steady` logic: fresh run, resume, run already past steady, and steady only beyond the
+cap.
+
+**Fixed, mechanical (auto-applied):**
+- **The criteria evidence was circular (methodology, not code).** Mass at 1e-3 equals Q truth
+  by construction. The QA §4 and DECISIONS §8 wording now rests on the independent h truth.
+  Your decision is unchanged, and the evidence still supports it.
+- **Numba's `np.cbrt` relies on an LLVM fastmath rewrite.**
+  - Numba lowers it as `pow(x, 1/3)` under a local `fastmath=True`, which LLVM turns into a
+    libm `cbrt` call.
+  - Reproduced: 0 mismatches against `np.cbrt` over 4M samples, against 2.1M mismatches for a
+    plain `pow(x, 1/3)`.
+  - Fine on this machine. If the rewrite didn't fire on another platform, the backends would
+    silently diverge.
+  - Now documented in `kernel.py` and CLAUDE.md, and guarded by
+    `test_numba_cbrt_matches_numpy` over 1e-30 … 1e4.
+- **`--no-record` accepted a negative `--t-end-hr`.** It now gives a parser error, the same
+  rejection `stepper.run()` gave before.
+- **`steady.is_steady` was unused** and duplicated in `hydro_run`. It is replaced by
+  `steady.first_steady`, the operation actually needed, and `hydro_run` calls it. Tests were
+  updated.
+- **Trajectory test coverage:** the test now also compares `max_dhdt` and `dq_rel_window`.
+- **Hoisted indexing:** `A[active]` and the Dirichlet index are now computed once per
+  `Simulation`, not per substep. The sums are identical, and re-verified: the fresh 12 h
+  recording is still byte-identical to step 6.
+- **Comments and wording:**
+  - a warning on `Problem.edges` that `dataclasses.replace` would leave it stale
+  - a docstring for `benchmark_step.bench`
+  - the `kmax_sweep` docstring says ms/step includes the per-frame write and diagnostic
+  - DECISIONS §2's stale "sweep and check" sentence is replaced with "repeat on real terrain"
+
+**Accepted, not changed:**
+- **`--until-steady` recomputes the whole criterion series every frame,** which is quadratic.
+  That's about 1,440 frames at the 240 h cap, negligible, and it only matters with very fine
+  frames.
+- **Numba `error_model='numpy'`** would drop zero-division checks that can't trigger. It's a
+  small speed nit, not worth the change.
+- **Duplicate CSR entries** wouldn't be caught by `build_edge_list`. Tier A never produces
+  them.
+
+After the fixes: 119 tests pass, the 12 h `cone_pit` recording is byte-identical to step 6, and
+`--until-steady` on `cone_lake` stops at 24.83 h on both the recorded and in-memory paths.

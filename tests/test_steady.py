@@ -4,7 +4,7 @@ import pytest
 
 from hydrosim.hydro.steady import (
     criterion_series,
-    is_steady,
+    first_steady,
     mass_imbalance_window,
     max_dhdt_window,
     window_frames,
@@ -44,13 +44,15 @@ def test_max_dhdt_window_closed_form():
     np.testing.assert_array_equal(got, [NAN, NAN, 2.0, 1.5, 1.5])
 
 
-def test_is_steady_on_either_side_of_tol():
-    assert is_steady(SCALARS, 1800.0, 2.0, "dq", tol=1e-3)
-    assert not is_steady(SCALARS, 1800.0, 2.0, "dq", tol=1e-5)
-    assert is_steady(SCALARS, 1800.0, 2.0, "mass", tol=1e-3)  # exactly balanced
-    assert not is_steady(SCALARS, 1800.0, 2.0, "dhdt", tol=1.0)
+def test_first_steady_on_either_side_of_tol():
+    """dq [., ., 0.5, 0.2, 1e-4]; mass [., ., 0.75, 0.25, 0]; dhdt [., ., 2, 1.5, 1.5]."""
+    assert first_steady(SCALARS, 1800.0, 2.0, "dq", tol=1e-3) == 4
+    assert first_steady(SCALARS, 1800.0, 2.0, "dq", tol=0.3) == 3
+    assert first_steady(SCALARS, 1800.0, 2.0, "dq", tol=1e-5) is None
+    assert first_steady(SCALARS, 1800.0, 2.0, "mass", tol=1e-3) == 4  # exactly balanced
+    assert first_steady(SCALARS, 1800.0, 2.0, "dhdt", tol=1.0) is None
     early = {k: v[:2] for k, v in SCALARS.items()}
-    assert not is_steady(early, 1800.0, 2.0, "mass", tol=1.0)  # NaN: window not full
+    assert first_steady(early, 1800.0, 2.0, "mass", tol=1.0) is None  # NaN: window not full
 
 
 def test_unknown_criterion_rejected():

@@ -135,10 +135,9 @@ def save_timeseries(res: RunResult, path: str, frame_interval: float, rain_m_s: 
 
 
 def first_steady(scalars, frame_interval: float, stop) -> int | None:
-    """First frame where stop = (criterion, tol, rain_m_s) holds, or None."""
+    """steady.first_steady with stop = (criterion, tol, rain_m_s)."""
     criterion, tol, rain_m_s = stop
-    hits = np.flatnonzero(steady.criterion_series(scalars, frame_interval, rain_m_s, criterion) < tol)
-    return int(hits[0]) if len(hits) else None
+    return steady.first_steady(scalars, frame_interval, rain_m_s, criterion, tol)
 
 
 def slice_frames(res: RunResult, n: int) -> RunResult:
@@ -251,6 +250,8 @@ def main() -> None:
         enabled=not args.no_record, frame_interval_s=args.frame_min * 60.0, root=args.runs_root
     )
     t_end_hr = args.t_end_hr if args.t_end_hr is not None else (240.0 if args.until_steady else 6.0)
+    if not t_end_hr >= 0.0:
+        parser.error(f"--t-end-hr must be >= 0, got {t_end_hr}")
     t_end = t_end_hr * 3600.0
     rain_m_s = mm_per_hr_to_m_per_s(hydro.rain_mm_hr)
     stop = (args.steady_criterion, args.steady_tol, rain_m_s) if args.until_steady else None

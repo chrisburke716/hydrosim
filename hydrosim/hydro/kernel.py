@@ -17,7 +17,11 @@ eta_j - eta_i is the exact negation of the forward one; and every per-row sum
 (numpy's bincount, a sequential loop in entry order) is accumulated sequentially
 in CSR entry order. Off-mask / dry entries, which add a signed zero in numpy, are
 skipped -- adding +-0 never changes a sum. The two pairwise numpy sums (Q_in,
-Q_out) are left to the caller, in numpy. **Any change to the reference
+Q_out) are left to the caller, in numpy. One dependency outside our code: numba
+lowers np.cbrt as pow(x, 1/3) under a *local* fastmath flag so that LLVM rewrites it
+into libm cbrt -- the same function numpy calls. Were that rewrite (or numpy's cbrt
+path) to differ on another platform, the backends would diverge;
+tests/test_kernel.py::test_numba_cbrt_matches_numpy checks it. **Any change to the reference
 (conductance.py, stepper.step / stable_dt / advective_dt) must be mirrored here.**
 """
 from dataclasses import dataclass

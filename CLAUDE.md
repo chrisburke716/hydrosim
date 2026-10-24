@@ -100,8 +100,9 @@ One writer per run (flock in `record.open_run`): don't point a live `view_run.py
 `Simulation` runs it by default (`backend="numpy"` selects the reference). It is bit-identical
 because every per-row sum runs in CSR entry order, as numpy's `bincount` does, and the pairwise
 numpy sums (Q_in, Q_out) stay in numpy. Change the two together: `tests/test_kernel.py` asserts
-exact equality, so a one-sided change fails there. No `fastmath`/`parallel`, both of which
-would break that. A trajectory change still needs the `_STEPPER_CODE_VERSION` bump.
+exact equality, so a one-sided change fails there. No `fastmath`/`parallel` in our kernels, both of which
+would break that (numba's own `np.cbrt` relies on a local fastmath rewrite to libm `cbrt`;
+`test_numba_cbrt_matches_numpy` guards it). A trajectory change still needs the `_STEPPER_CODE_VERSION` bump.
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see

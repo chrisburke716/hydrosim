@@ -71,13 +71,15 @@ def criterion_series(scalars, frame_interval: float, rain_m_s: float, name: str)
     raise ValueError(f"unknown criterion {name!r}; valid: {CRITERIA}")
 
 
-def is_steady(
+def first_steady(
     scalars,
     frame_interval: float,
     rain_m_s: float,
     criterion: str = DEFAULT_CRITERION,
     tol: float = DEFAULT_TOL,
-) -> bool:
-    """Whether the criterion at the last frame is below tol (False while NaN)."""
-    value = criterion_series(scalars, frame_interval, rain_m_s, criterion)[-1]
-    return bool(value < tol)
+) -> int | None:
+    """First frame whose criterion value is below tol, or None (NaN never counts).
+    The first crossing, not "stays below": that is what a run stopping as soon as
+    it reads steady would do."""
+    hits = np.flatnonzero(criterion_series(scalars, frame_interval, rain_m_s, criterion) < tol)
+    return int(hits[0]) if len(hits) else None

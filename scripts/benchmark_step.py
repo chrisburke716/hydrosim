@@ -46,6 +46,9 @@ def median_ms(fn, reps: int) -> float:
 
 
 def bench(r: float, R: float, spinup_hr: float, reps: int) -> dict:
+    """Time one mesh (spacing r, radius R) at the spun-up state; a dict of sizes and
+    timings (ms per call, s per frame). Reaches into Simulation's private substep
+    methods and buffers on purpose: they are exactly the units being timed."""
     mesh = build_mesh(MeshConfig(mesh_seed=0, r=r, R=R))
     terrain = build_terrain(mesh, TerrainConfig(generator="cone_pit"))
     partition = build_partition(mesh, terrain, PartitionConfig())
