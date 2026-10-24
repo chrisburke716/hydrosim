@@ -19,6 +19,7 @@ from collections.abc import Callable
 import numpy as np
 import pyvista as pv
 from matplotlib import colormaps
+from matplotlib.colors import ListedColormap
 
 from hydrosim.mesh.state import MeshState
 from hydrosim.mesh.triangulate import to_pyvista
@@ -29,7 +30,17 @@ from hydrosim.hydro.stepper import Simulation
 # from H_HI. H_LO = 3 cm (build step 8) hides the mm-scale rain sheet on hillslopes,
 # which at 1 mm tinted the whole island and hid the channels.
 H_LO, H_HI = 0.03, 1.0
+# Opacity of the shallowest drawn water (h just above H_LO), rising to 1 at H_HI.
+# Opacity is per vertex and interpolated across triangles, so a channel one vertex
+# wide fades out over its neighbours' triangles; a floor keeps it readable.
+ALPHA_MIN = 0.5
 _WATER_CMAP = colormaps["Blues"]
+# Land colours over [sea_level, max z]: the green -> brown -> white part of
+# matplotlib's "terrain" (its blue/cyan low end read as water near the coast).
+# Sub-sea beds take _SEABED_COLOR: the opaque ocean hides their tops, but the
+# domain's rim wall shows from the side.
+_SEABED_COLOR = "#2b3a4a"
+TERRAIN_CMAP = ListedColormap(colormaps["terrain"](np.linspace(0.25, 1.0, 256)))
 
 
 def water_arrays(
@@ -61,10 +72,11 @@ def water_arrays(
     return eta, alpha, log_h
 
 
-def _water_rgba(alpha: np.ndarray) -> np.ndarray:
-    """uint8 RGBA: colour darkens with depth (the same ramp as alpha), alpha as given."""
+def _water_rgba(alpha: np.ndarray, alpha_min: float = ALPHA_MIN) -> np.ndarray:
+    """uint8 RGBA from the depth ramp alpha: colour darkens with it, opacity is 0
+    where dry (alpha = 0) and alpha_min + (1 - alpha_min) * alpha elsewhere."""
     rgba = _WATER_CMAP(0.35 + 0.65 * alpha)
-    rgba[:, 3] = alpha
+    rgba[:, 3] = np.where(alpha > 0.0, alpha_min + (1.0 - alpha_min) * alpha, 0.0)
     return (rgba * 255).astype(np.uint8)
 
 
@@ -109,7 +121,11 @@ class Viewer:
         terrain = to_pyvista(mesh.points, mesh.delaunay)
         terrain.points[:, 2] = recording.z * exag
         terrain["z (m)"] = recording.z
-        self.plotter.add_mesh(terrain, scalars="z (m)", cmap="gist_earth", show_scalar_bar=False)
+        self.plotter.add_mesh(
+            terrain, scalars="z (m)", cmap=TERRAIN_CMAP, below_color=_SEABED_COLOR,
+            show_scalar_bar=False,
+            clim=[recording.sea_level, max(float(recording.z.max()), recording.sea_level + 1.0)],
+        )
         self.water = to_pyvista(mesh.points, mesh.delaunay)
         self.water["rgba"] = np.zeros((len(mesh.points), 4), dtype=np.uint8)
         self.plotter.add_mesh(self.water, scalars="rgba", rgba=True, lighting=True)
@@ -174,7 +190,7 @@ class Viewer:
             self.rec.dirichlet, self.rec.sea_level,
         )
         self.water.points[:, 2] = (eta + self.offset) * self.exag
-        self.water["rgba"] = _water_rgba(alpha)
+        self.water["rgba"] = _water_rgba(alpha, ALPHA_MIN)
         self.water.Modified()
 
         s = {name: col[self.k] for name, col in self.rec.scalars.items()}

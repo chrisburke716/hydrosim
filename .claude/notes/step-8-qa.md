@@ -193,3 +193,13 @@ The coast_warp fix, for your decision:
 **Tests:** 151 pass, up from 119 on main. The fixes don't touch any trajectory, so the run
 numbers above stand. The `cone_lake` regression sweep and the `terrain_stats` table were re-run
 after the `spill_surface` change and came out identical.
+
+## Post-review viewer tweaks (your request)
+
+- **Terrain colours:** the `gist_earth` map spanned the whole bed, so land near sea level came out
+  teal-blue and read as water. Land now uses the green → tan → brown → white part of matplotlib's
+  `terrain` map (0.25–1) over [sea_level, max z], and sub-sea beds a dark slate.
+- **Water opacity:** a floor of `ALPHA_MIN = 0.5` applies to any vertex wetter than H_LO, rising to
+  1 at H_HI. Opacity is per vertex and interpolated across triangles, so a one-vertex-wide channel
+  used to fade out over its neighbours at alpha ≈ 0.1–0.4. 0.7 was also tried; it turned the
+  shallow hillslope sheets into a pale wash.
