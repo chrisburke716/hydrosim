@@ -4,11 +4,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hydrosim.config import TerrainConfig
+from hydrosim.config import HydroConfig, PartitionConfig, TerrainConfig
+from hydrosim.hydro.partition import build_partition
+from hydrosim.hydro.rain import UniformRain
+from hydrosim.hydro.stepper import Problem, run
 from hydrosim.mesh.state import mesh_key
 from hydrosim.terrain import state as terrain_state
 from hydrosim.terrain.envelope import smoothstep_down
-from hydrosim.terrain.generators import GENERATORS, cone, cone_lake, cone_pit, get_generator
+from hydrosim.terrain.generators import (
+    GENERATORS, cone, cone_lake, cone_pit, get_generator, ridged,
+)
 from hydrosim.terrain.state import build_terrain, terrain_key
 
 MESH_R = 1000.0
@@ -67,6 +72,12 @@ def test_terrain_key_inherits_mesh_key(mesh):
         "ring_depth": 100.0,
         "envelope_inner": 0.5,
         "envelope_outer": 0.9,
+        "base_wavelength": 10_000.0,
+        "octaves": 4,
+        "persistence": 0.6,
+        "ridge_weight": 0.5,
+        "dome": 0.5,
+        "coast_warp": 0.1,
     }
     assert set(changes) == {f.name for f in dataclasses.fields(TerrainConfig)}
     for name, value in changes.items():
@@ -148,7 +159,57 @@ def test_cone_lake_is_a_closed_basin(mesh):
     assert np.all(z[indices[indptr[c]:indptr[c + 1]]] > z[c]) and z[c] > 0.0
 
 
+# Ridged on the R = 1 km test meshes: wavelengths scaled down with the domain.
+RIDGED = TerrainConfig(generator="ridged", base_wavelength=600.0, octaves=3)
+
+
+def test_ridged_dome_one_is_the_cone():
+    """dome = 1 and no warp: f = 1 - rho exactly, i.e. the cone."""
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(-700, 700, (2, 500))
+    cfg = dataclasses.replace(RIDGED, dome=1.0, coast_warp=0.0)
+    np.testing.assert_allclose(
+        ridged(x, y, MESH_R, cfg, np.random.default_rng(1)),
+        cone(x, y, MESH_R, cfg, np.random.default_rng(1)),
+        rtol=0, atol=1e-9,
+    )
+
+
 # --- Tier 3: contracts ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("warp", [0.0, 0.08, 0.59])
+def test_ridged_ring_and_collar_exact(mesh, warp):
+    """The coast warp tapers to 0 at the ring, so the ring bed is exactly -ring_depth
+    even at the largest warp the config allows."""
+    cfg = dataclasses.replace(RIDGED, coast_warp=warp)
+    z = build_terrain(mesh, cfg).z
+    np.testing.assert_array_equal(z[: mesh.n_ring], -cfg.ring_depth)
+    assert z.max() > 0.0
+
+
+def test_ridged_deterministic_and_pointwise(mesh):
+    """Same seed -> same z; another seed differs; evaluating a subset of points gives
+    the same values as the full evaluation (no mesh-dependent normalisation)."""
+    x, y = mesh.points.T
+    full = ridged(x, y, MESH_R, RIDGED, np.random.default_rng(5))
+    np.testing.assert_array_equal(full, ridged(x, y, MESH_R, RIDGED, np.random.default_rng(5)))
+    assert not np.allclose(full, ridged(x, y, MESH_R, RIDGED, np.random.default_rng(6)))
+    sub = np.arange(len(x))[::7]
+    np.testing.assert_array_equal(
+        ridged(x[sub], y[sub], MESH_R, RIDGED, np.random.default_rng(5)), full[sub]
+    )
+
+
+def test_ridged_coast_warp_moves_coast_only(mesh):
+    """The warp changes z only where the envelope is tapering (rho > inner)."""
+    x, y = mesh.points.T
+    rho = np.hypot(x, y) / MESH_R
+    a = ridged(x, y, MESH_R, dataclasses.replace(RIDGED, coast_warp=0.0), np.random.default_rng(2))
+    b = ridged(x, y, MESH_R, RIDGED, np.random.default_rng(2))
+    inner = rho < RIDGED.envelope_inner - RIDGED.coast_warp
+    np.testing.assert_array_equal(a[inner], b[inner])
+    assert not np.allclose(a[~inner], b[~inner])
 
 
 def test_build_terrain_cache_round_trip(mesh, monkeypatch: pytest.MonkeyPatch):
@@ -172,6 +233,15 @@ def test_build_terrain_cache_round_trip(mesh, monkeypatch: pytest.MonkeyPatch):
         {"ring_depth": -10.0},
         {"envelope_outer": 1.2},
         {"envelope_inner": 0.95, "envelope_outer": 0.6},
+        {"base_wavelength": 0.0},
+        {"octaves": 0},
+        {"persistence": 0.0},
+        {"persistence": 1.5},
+        {"ridge_weight": -0.1},
+        {"dome": 1.1},
+        {"coast_warp": -0.01},
+        {"coast_warp": 0.6},
+        {"coast_warp": 0.05, "envelope_outer": 1.0},
     ],
 )
 def test_terrain_config_rejects_invalid(kwargs):
@@ -184,3 +254,17 @@ def test_unknown_generator_raises(mesh):
         get_generator("nope")
     with pytest.raises(ValueError):
         build_terrain(mesh, TerrainConfig(generator="nope"))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_ridged_runs_through_partition_and_solver(mesh, seed):
+    """Tier 3 pipeline smoke test: Tier C accepts ridged terrain (build_partition
+    checks the wet ring and a non-empty island itself) and a short Tier D run on it
+    conserves mass to roundoff."""
+    terrain = build_terrain(mesh, dataclasses.replace(RIDGED, terrain_seed=seed))
+    partition = build_partition(mesh, terrain, PartitionConfig())
+    problem = Problem.from_tiers(mesh, terrain, partition)
+    res = run(problem, HydroConfig(rain_mm_hr=50.0), UniformRain(50.0, 600.0), 1800.0, 600.0)
+    balance = (res.storage - res.storage[0]) - (res.cum_in - res.cum_out)
+    assert np.all(np.abs(balance[1:]) <= 1e-12 * res.cum_in[1:])
+    assert res.cum_out[-1] > 0.0

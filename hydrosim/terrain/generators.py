@@ -9,7 +9,8 @@ from collections.abc import Callable
 import numpy as np
 
 from hydrosim.config import TerrainConfig
-from hydrosim.terrain.envelope import apply_envelope, radial_fraction
+from hydrosim.terrain import noise
+from hydrosim.terrain.envelope import apply_envelope, radial_fraction, smoothstep_down
 
 Generator = Callable[
     [np.ndarray, np.ndarray, float, TerrainConfig, np.random.Generator], np.ndarray
@@ -115,7 +116,62 @@ def cone_lake(
     return _dented_cone(x, y, R, config, _LAKE_RHO, _LAKE_SIGMA, _LAKE_DEPTH)
 
 
-GENERATORS: dict[str, Generator] = {"cone": cone, "cone_pit": cone_pit, "cone_lake": cone_lake}
+# Coast-warp noise (build step 8): wavelength in units of R and octave count. Fixed
+# constants, not TerrainConfig fields (DECISIONS #6 lists only the warp amplitude):
+# ~0.4 R gives a few headlands and bays around the island. Changing either changes
+# ridged's z for an unchanged config: bump _TERRAIN_CODE_VERSION.
+_COAST_WAVELENGTH_R = 0.4
+_COAST_OCTAVES = 2
+
+
+def ridged(
+    x: np.ndarray,
+    y: np.ndarray,
+    R: float,
+    config: TerrainConfig,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Ridged fBm x dome x warped envelope (build step 8; DECISIONS #6).
+
+    f = (1 - dome) * noise.ridged_fbm(...) + dome * (1 - rho), then
+    z = apply_envelope(f, rho', ...) with the coast-warped radius
+    rho' = rho + coast_warp * n_c * tau(rho): n_c a _COAST_OCTAVES fBm at
+    _COAST_WAVELENGTH_R * R, tau = smoothstep_down(rho, envelope_outer, 1) so the
+    warp vanishes at the ring and the ring bed stays exactly -ring_depth.
+
+    `rng` is split with spawn into independent ridged and coast streams, so e.g. a
+    different octave count doesn't reshuffle the coastline. Pointwise in (x, y).
+    """
+    ridge_rng, coast_rng = rng.spawn(2)
+    table = noise.make_table(ridge_rng)
+    transforms = noise.make_transforms(ridge_rng, config.octaves)
+    rho = radial_fraction(x, y, R)
+    f_ridge = noise.ridged_fbm(
+        x, y, table, transforms, config.base_wavelength, config.persistence,
+        config.ridge_weight,
+    )
+    f = (1.0 - config.dome) * f_ridge + config.dome * (1.0 - rho)
+
+    rho_env = rho
+    if config.coast_warp > 0.0:  # config guarantees envelope_outer < 1 here
+        coast_table = noise.make_table(coast_rng)
+        coast_tr = noise.make_transforms(coast_rng, _COAST_OCTAVES)
+        n_c = noise.fbm(x, y, coast_table, coast_tr, _COAST_WAVELENGTH_R * R, 0.5)
+        tau = smoothstep_down(rho, config.envelope_outer, 1.0)
+        rho_env = rho + config.coast_warp * n_c * tau
+    return apply_envelope(
+        f,
+        rho_env,
+        config.relief,
+        config.ring_depth,
+        config.envelope_inner,
+        config.envelope_outer,
+    )
+
+
+GENERATORS: dict[str, Generator] = {
+    "cone": cone, "cone_pit": cone_pit, "cone_lake": cone_lake, "ridged": ridged,
+}
 
 
 def get_generator(name: str) -> Generator:

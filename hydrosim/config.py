@@ -29,9 +29,9 @@ class TerrainConfig:
     """Tier B (terrain) parameters. Every field is part of the Tier B cache key in
     hydrosim.terrain.state.build_terrain, together with the inherited Tier A key.
 
-    Fields are generator-agnostic Tier B parameters (docs/HYDROSIM_DECISIONS.md #6);
-    generator-specific knobs (noise wavelength, octaves, ...) get added alongside
-    when the generator that needs them lands (build step 8).
+    The noise fields are used only by "ridged" (build step 8; DECISIONS #6) but sit
+    in every generator's key -- adding a field changes every terrain key, so it
+    orphans existing cached terrain and recorded runs.
 
     generator: key into hydrosim.terrain.generators.GENERATORS.
     terrain_seed: RNG seed for the terrain stream, independent of mesh_seed.
@@ -41,6 +41,19 @@ class TerrainConfig:
         at z = -ring_depth. Must be positive so the ring is wet (DECISIONS #4).
     envelope_inner, envelope_outer: radial fractions of R over which the island
         envelope tapers from land (1) to ocean floor (0). 0 < inner < outer <= 1.
+    base_wavelength: wavelength (m) of the first noise octave; octave k has
+        base_wavelength / 2^k. Keep the finest above ~2x the mesh spacing (Nyquist).
+    octaves: number of noise octaves (>= 1).
+    persistence: amplitude ratio between successive octaves, in (0, 1].
+    ridge_weight: in [0, 1], how strongly each ridged octave is modulated by the
+        previous one (1: fine detail only on ridges, 0: everywhere).
+    dome: in [0, 1], blend of the ridged field toward the cone's 1 - rho:
+        f = (1 - dome) f_ridged + dome (1 - rho). 0 is DECISIONS #6's pure ridged
+        field; raising it drains more valleys to the coast instead of closing them.
+    coast_warp: coastline irregularity, the amplitude (fraction of R) of the
+        low-frequency noise added to rho before the envelope. 0 = circular coast.
+        Must be 0 when envelope_outer = 1 (the warp tapers to 0 between outer and
+        the ring, which needs outer < 1).
     """
 
     generator: str = "cone"
@@ -49,6 +62,12 @@ class TerrainConfig:
     ring_depth: float = 150.0
     envelope_inner: float = 0.6
     envelope_outer: float = 0.95
+    base_wavelength: float = 15_000.0
+    octaves: int = 5
+    persistence: float = 0.5
+    ridge_weight: float = 0.8
+    dome: float = 0.3
+    coast_warp: float = 0.08
 
     def __post_init__(self) -> None:
         # Enforced here rather than left to the generator: a dry ring (ring_depth <= 0)
@@ -61,6 +80,21 @@ class TerrainConfig:
                 "need 0 < envelope_inner < envelope_outer <= 1, got "
                 f"{self.envelope_inner}, {self.envelope_outer}"
             )
+        if not (0.0 < self.base_wavelength < math.inf):
+            raise ValueError(f"base_wavelength must be finite and > 0, got {self.base_wavelength}")
+        if self.octaves < 1:
+            raise ValueError(f"octaves must be >= 1, got {self.octaves}")
+        if not 0.0 < self.persistence <= 1.0:
+            raise ValueError(f"need 0 < persistence <= 1, got {self.persistence}")
+        for name in ("ridge_weight", "dome"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"need 0 <= {name} <= 1, got {getattr(self, name)}")
+        if not 0.0 <= self.coast_warp < self.envelope_inner:
+            raise ValueError(
+                f"need 0 <= coast_warp < envelope_inner, got {self.coast_warp}"
+            )
+        if self.coast_warp > 0.0 and self.envelope_outer >= 1.0:
+            raise ValueError("coast_warp > 0 needs envelope_outer < 1 (the warp's taper)")
 
 
 @dataclass(frozen=True)
