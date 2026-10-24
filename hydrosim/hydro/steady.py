@@ -21,9 +21,11 @@ import numpy as np
 from hydrosim.hydro.stepper import DQ_WINDOW_S
 
 CRITERIA = ("mass", "dhdt", "dq")
-# Chosen in build step 7's comparison (see .claude/notes/step-7-qa.md). Provisional
-# until then.
-DEFAULT_CRITERION = "dq"
+# Chosen in build step 7 (DECISIONS #8, .claude/notes/step-7-qa.md): mass < 1e-3 hit
+# the outlet-settled time in every open-basin run and was never premature, and it
+# never fires on a still-filling closed basin. dq fired up to 133 h early on a filling
+# lake and spikes as lake edges flood new cells; dhdt was never early but hours late.
+DEFAULT_CRITERION = "mass"
 DEFAULT_TOL = 1e-3
 
 

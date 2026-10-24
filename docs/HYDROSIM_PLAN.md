@@ -116,8 +116,9 @@ Each step has a concrete "done" test. Do not proceed until it passes.
 
 ## 7. Provisional or empirical (do not over-engineer)
 
-- K_max starting value (≈5×10³ m²/s) and floor mode: tuned by sweep.
-- Steady-state criterion: log several, compare, then choose.
+- K_max (5×10³ m²/s, confirmed by the step-7 sweep on analytic terrain; revisit on real terrain)
+  and floor mode (not distinguishable under uniform rain, step 5).
+- Steady-state criterion: chosen in step 7, global mass balance < 1e-3 over ~1 h (DECISIONS §8).
 - Terrain generator: first candidate only; will be revisited.
 - Closed-basin sink (evaporation/infiltration): hook left in, not built.
 - Rain patterns beyond uniform: interface supports them, **v1 implements uniform only.**

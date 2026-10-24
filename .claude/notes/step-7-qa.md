@@ -159,8 +159,9 @@ What the comparison shows:
   - It is still the right diagnostic for "are the rivers settled?" and stays in the plot and
     the viewer readout.
 
-**Proposal: `mass < 1e-3` as the `--until-steady` default.** dq and dhdt stay as displayed
-diagnostics. _Awaiting your decision._
+**Decision (yours): `mass < 1e-3` is the `--until-steady` default**
+(`steady.DEFAULT_CRITERION`), recorded in DECISIONS §8. dq and dhdt stay as displayed
+diagnostics. K_max = 5,000 is recorded as confirmed in DECISIONS §2 and PLAN §7.
 
 ![criteria per run](images/step-7-steady-criteria.png)
 

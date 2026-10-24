@@ -66,8 +66,10 @@ K = h_up^(5/3) / ( n · √max(S, ε) ),      S = |η_i − η_j| / d_ij
 - Manning `n` ≈ 0.035, uniform for v1 (spatially varying n is a later hook).
 - `ε` is a tiny floor on S solely to avoid division by zero.
 
-**Cap [provisional]:** hard `K = min(K_Manning, K_max)`, `K_max` a config parameter,
-**starting ≈ 5×10³ m²/s**. Sweep 750 → 50,000 and check that lake levels and outflow
+**Cap [K_max = 5×10³ confirmed on analytic terrain, build step 7; revisit on real terrain]:**
+hard `K = min(K_Manning, K_max)`, `K_max` a config parameter, **5×10³ m²/s**. The step-7
+sweep (`cone_lake`, a spilling 2.5 km lake) converged: lake level within 6 cm of the
+K_max = 50,000 value, 0.11 m tilt, ~21k substeps per simulated day at N ≈ 1.4×10⁴. Sweep 750 → 50,000 and check that lake levels and outflow
 hydrographs converge. A smooth harmonic blend `K_M K_max/(K_M + K_max)` is an option if the kink
 matters. Avoid a slope-floor-only regularization: it makes the cap grow with depth, which
 stiffens deep lakes.
@@ -208,8 +210,12 @@ hides mesh-scale jaggedness. Water surface slightly offset above terrain to avoi
 
 ## 8. Diagnostics
 
-**Steady state [provisional; no single criterion chosen]:** log several as time series
-and compare empirically.
+**Steady state [chosen in build step 7: mass balance < 1e-3 over ~1 h]:** the stop criterion
+(`hydro_run.py --until-steady`) is candidate 2 below at tol 1e-3. Across six open-basin runs it
+matched the outlet-settled time and was never early, and it correctly never fires on a closed
+basin that is still filling (a run cap applies). Candidates 1 and 3 stay logged as
+diagnostics: 3 stopped a slowly filling lake ~130 h early at 1e-3 and spikes as lake edges
+flood new cells; 1 was never early but hours late. The original candidates:
 1. max |dh/dt|: simple, but dominated by slow lake leveling; noisy.
 2. Global mass balance `|Q_in − Q_out| / Q_in`, with `Q_in = Σ A_i rain_i` over active
    vertices. Cheap, physical; blind to small local regions. Also a solver conservation
