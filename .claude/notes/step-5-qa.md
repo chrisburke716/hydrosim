@@ -33,7 +33,7 @@ times smaller than K_max, so water has to stand deeper to carry the same flux.
 - **dt panel:**
   - At first every bound exceeds the frame, because thin films have tiny K and v, so dt is the
     600 s frame.
-  - The advective bound (about 220 s pre-fix, about 115 s after the cfl fix) then binds.
+  - The advective bound (about 115 s) then binds.
   - From about 4.3 h, the newly formed pit lake (S → 0, so K → K_max) makes the diffusive bound
     bind, at 12.5 s.
 
