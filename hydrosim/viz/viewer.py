@@ -25,9 +25,10 @@ from hydrosim.mesh.triangulate import to_pyvista
 from hydrosim.record import Recorder, Recording
 from hydrosim.hydro.stepper import Simulation
 
-# Depth -> opacity ramp end points (m): fully transparent at or below H_LO (so a
-# floor-scale film reads as dry), opaque from H_HI.
-H_LO, H_HI = 1e-3, 1.0
+# Depth -> opacity ramp end points (m): fully transparent at or below H_LO, opaque
+# from H_HI. H_LO = 3 cm (build step 8) hides the mm-scale rain sheet on hillslopes,
+# which at 1 mm tinted the whole island and hid the channels.
+H_LO, H_HI = 0.03, 1.0
 _WATER_CMAP = colormaps["Blues"]
 
 

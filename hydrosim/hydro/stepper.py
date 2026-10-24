@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydrosim.config import HydroConfig
+from hydrosim.diagnostics.depressions import priority_flood
 from hydrosim.hydro import kernel
 from hydrosim.hydro.conductance import _SQRT_S_EPS, EdgeFlow, edge_conductance
 from hydrosim.hydro.partition import (
@@ -225,10 +226,21 @@ class RunResult:
     active_idx: np.ndarray
 
 
-def initial_h(problem: Problem) -> np.ndarray:
+def initial_h(problem: Problem, prefill: bool = False) -> np.ndarray:
     """Dry island, wet ring (DECISIONS #4): h = 0 on active vertices,
-    sea_level - z (> 0) on Dirichlet ones."""
-    return np.where(problem.dirichlet, problem.sea_level - problem.z, 0.0)
+    sea_level - z (> 0) on Dirichlet ones.
+
+    prefill: instead fill every closed depression to its spill level, h = fill - z
+    with fill the priority flood inward from the ocean (pinned at sea_level), so
+    the lakes start full and only throughflow remains to settle (HydroConfig.prefill).
+    """
+    h = np.where(problem.dirichlet, problem.sea_level - problem.z, 0.0)
+    if prefill:
+        z_eff = np.where(problem.dirichlet, problem.sea_level, problem.z)
+        fill = priority_flood(z_eff, problem.indptr, problem.indices, problem.dirichlet)
+        lake = ~problem.dirichlet & (fill > problem.z)
+        h[lake] = (fill - problem.z)[lake]
+    return h
 
 
 def free_surface(problem: Problem, h: np.ndarray) -> np.ndarray:
@@ -395,7 +407,7 @@ class Frame:
 class Simulation:
     """Frame-at-a-time Tier D integrator: the mutable runtime state of one run.
 
-    Starts from `h0` (shape (N,); default the dry start initial_h) at frame 0, or
+    Starts from `h0` (shape (N,); default initial_h(problem, config.prefill)) at frame 0, or
     from a Checkpoint (then h0 must be None). advance() integrates exactly one
     frame interval; consecutive advance() calls, and a checkpoint() / resume pair,
     give bit-identical results to an uninterrupted run (t is always
@@ -433,7 +445,7 @@ class Simulation:
         rain.prepare(x, y, problem.z[act], problem.A[act])
 
         if start is None:
-            h = initial_h(problem) if h0 is None else np.array(h0, dtype=float)
+            h = initial_h(problem, config.prefill) if h0 is None else np.array(h0, dtype=float)
         else:
             h = np.array(start.h, dtype=float)
         if h.shape != problem.z.shape:

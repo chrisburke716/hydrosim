@@ -134,6 +134,10 @@ class HydroConfig:
         [0, t_ramp], with dt <= t_ramp / 10 during the ramp (DECISIONS #3/#5).
         Avoids a dry start's first substep spanning a whole frame (nothing conducts,
         so the diffusive bound is infinite). 0 = sharp onset, no cap.
+    prefill: initial condition. False (default): the dry start. True: every closed
+        depression starts full to its spill level (stepper.initial_h), so a
+        lake-rich terrain reaches its throughflow steady state in hours instead of
+        the weeks its basins take to fill from rain (build step 8).
     """
 
     manning_n: float = 0.035
@@ -143,6 +147,7 @@ class HydroConfig:
     rain_mm_hr: float = 10.0
     cfl: float = 0.5
     rain_ramp_s: float = 600.0
+    prefill: bool = False
 
     def __post_init__(self) -> None:
         if not (0.0 < self.manning_n < math.inf):

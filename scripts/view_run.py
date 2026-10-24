@@ -39,9 +39,11 @@ def main() -> None:
     # One flag per config field, as in hydro_run.py, so both scripts key the same run.
     for cls in CONFIG_CLASSES:
         for field in dataclasses.fields(cls):
-            parser.add_argument(
-                "--" + field.name.replace("_", "-"), type=type(field.default), default=field.default
-            )
+            flag = "--" + field.name.replace("_", "-")
+            if isinstance(field.default, bool):  # type=bool would parse "False" as True
+                parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=field.default)
+            else:
+                parser.add_argument(flag, type=type(field.default), default=field.default)
     parser.add_argument("--frame-min", type=float, default=10.0)
     parser.add_argument("--runs-root", type=str, default=RecordConfig.root)
     parser.add_argument("--t-end-hr", type=float, default=None, help="stop advancing here")

@@ -1,5 +1,7 @@
 """Closed depressions of a bed z on the mesh graph (build step 8 QA; the first piece of
-build step 9's priority-flood pipeline). Diagnostic only -- never on the solver path.
+build step 9's priority-flood pipeline). Diagnostic, except that priority_flood also
+builds the prefilled initial condition (stepper.initial_h, HydroConfig.prefill) --
+once, before any step; nothing here runs inside the time loop.
 """
 import heapq
 

@@ -218,11 +218,11 @@ def main() -> None:
     # added later can't silently be left at their defaults.
     for cls in CONFIG_CLASSES:
         for field in dataclasses.fields(cls):
-            parser.add_argument(
-                "--" + field.name.replace("_", "-"),
-                type=type(field.default),
-                default=field.default,
-            )
+            flag = "--" + field.name.replace("_", "-")
+            if isinstance(field.default, bool):  # type=bool would parse "False" as True
+                parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=field.default)
+            else:
+                parser.add_argument(flag, type=type(field.default), default=field.default)
     parser.add_argument("--t-end-hr", type=float, default=None,
                         help="end time; a cap with --until-steady (default 6, or 240 then)")
     parser.add_argument("--frame-min", type=float, default=10.0)

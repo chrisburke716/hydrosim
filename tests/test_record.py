@@ -116,7 +116,7 @@ def test_meta_records_configs_and_version(tiers):
 
 ALTERNATES = {
     "manning_n": 0.05, "K_max": 750.0, "floor_mode": "hard", "h_min": 2e-3,
-    "rain_mm_hr": 1.0, "cfl": 1.0, "rain_ramp_s": 0.0,
+    "rain_mm_hr": 1.0, "cfl": 1.0, "rain_ramp_s": 0.0, "prefill": True,
 }
 
 

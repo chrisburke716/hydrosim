@@ -479,3 +479,22 @@ def test_from_tiers_rejects_mismatched_partition(mesh):
     partition_a = build_partition(mesh, terrain_a, PartitionConfig())
     with pytest.raises(ValueError, match="partition was not built"):
         Problem.from_tiers(mesh, terrain_b, partition_a)
+
+
+def test_prefill_fills_closed_basins_to_spill(fine_mesh):
+    """cone_lake's basin (the only closed depression) starts at one flat level --
+    its spill level, the lowest rim vertex's z -- with h > 0 exactly there and
+    0 on the rest of the land; the dry start is unchanged."""
+    terrain = build_terrain(fine_mesh, TerrainConfig(generator="cone_lake"))
+    partition = build_partition(fine_mesh, terrain, PartitionConfig(sea_level=0.0))
+    problem = Problem.from_tiers(fine_mesh, terrain, partition)
+    dry, full = initial_h(problem), initial_h(problem, prefill=True)
+    lake = full > dry
+    assert lake.sum() >= 10 and not np.any(lake & partition.dirichlet)
+    eta = terrain.z[lake] + full[lake]
+    np.testing.assert_allclose(eta, eta[0], rtol=0, atol=1e-9)
+    indptr, indices = fine_mesh.csr_pattern
+    rim = np.unique(np.concatenate([indices[indptr[i]:indptr[i + 1]] for i in np.flatnonzero(lake)]))
+    rim = rim[~lake[rim]]
+    np.testing.assert_allclose(eta[0], terrain.z[rim].min(), rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(full[~lake], dry[~lake])
