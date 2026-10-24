@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Interactive scrub viewer for a recorded run (build step 6, DECISIONS #7).
+
+Builds mesh -> terrain -> partition from the same flags as hydro_run.py, opens or
+resumes the recorded run for that parameter set (runs/<run_key>/), and shows it:
+the slider scrubs recorded frames; "run" advances the simulation one frame per render
+tick (appending to the recording); "follow live" pins the view to the newest frame.
+Dragging the slider off the head unpins it. --replay shows the recording without
+simulating (it must already exist); --screenshot renders one frame off-screen.
+"""
+import argparse
+import dataclasses
+
+from hydrosim.config import (
+    HydroConfig,
+    MeshConfig,
+    PartitionConfig,
+    RecordConfig,
+    TerrainConfig,
+)
+from hydrosim.hydro.partition import build_partition
+from hydrosim.hydro.rain import UniformRain
+from hydrosim.mesh.state import build_mesh
+from hydrosim.record import Recording, open_run, run_key
+from hydrosim.terrain.state import build_terrain
+from hydrosim.viz.viewer import Viewer
+
+CONFIG_CLASSES = (TerrainConfig, PartitionConfig, HydroConfig)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Scrub/live viewer for a recorded run")
+    parser.add_argument("--seed", type=int, default=0, help="mesh seed")
+    parser.add_argument("--r", type=float, default=300.0)
+    parser.add_argument("--R", type=float, default=25_000.0)
+    # One flag per config field, as in hydro_run.py, so both scripts key the same run.
+    for cls in CONFIG_CLASSES:
+        for field in dataclasses.fields(cls):
+            parser.add_argument(
+                "--" + field.name.replace("_", "-"), type=type(field.default), default=field.default
+            )
+    parser.add_argument("--frame-min", type=float, default=10.0)
+    parser.add_argument("--runs-root", type=str, default=RecordConfig.root)
+    parser.add_argument("--t-end-hr", type=float, default=None, help="stop advancing here")
+    parser.add_argument("--exag", type=float, default=10.0, help="vertical exaggeration")
+    parser.add_argument("--replay", action="store_true", help="view only, don't simulate")
+    parser.add_argument("--screenshot", type=str, default=None, help="PNG path (off-screen)")
+    parser.add_argument("--frame", type=int, default=None, help="frame for --screenshot")
+    args = parser.parse_args()
+
+    def config_of(cls):
+        return cls(**{f.name: getattr(args, f.name) for f in dataclasses.fields(cls)})
+
+    mesh = build_mesh(MeshConfig(mesh_seed=args.seed, r=args.r, R=args.R))
+    terrain = build_terrain(mesh, config_of(TerrainConfig))
+    partition = build_partition(mesh, terrain, config_of(PartitionConfig))
+    hydro = config_of(HydroConfig)
+    rain = UniformRain(hydro.rain_mm_hr, hydro.rain_ramp_s)
+    record = RecordConfig(frame_interval_s=args.frame_min * 60.0, root=args.runs_root)
+
+    sim = recorder = None
+    if args.replay or args.screenshot:
+        run_dir = f"{record.root}/{run_key(partition, hydro, rain, record.frame_interval_s)}"
+    else:
+        sim, recorder = open_run(mesh, terrain, partition, hydro, rain, record)
+        run_dir = recorder.run_dir
+    recording = Recording(run_dir)
+    print(f"{run_dir}: {recording.n_frames} frames, t = 0 .. "
+          f"{(recording.n_frames - 1) * recording.frame_interval / 3600:.2f} h")
+
+    t_end = None if args.t_end_hr is None else args.t_end_hr * 3600.0
+    viewer = Viewer(
+        mesh, recording, sim, recorder, t_end=t_end, exag=args.exag,
+        off_screen=args.screenshot is not None,
+    )
+    if args.screenshot:
+        viewer.screenshot(args.screenshot, args.frame)
+        print(f"Saved {args.screenshot}")
+        return
+    try:
+        viewer.show()
+    finally:
+        if recorder is not None:
+            recorder.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -3,13 +3,17 @@
 
 Builds mesh -> terrain -> partition (cached Tier A/B path), runs the stepper from a
 dry start, and prints run statistics (wall time, substeps, dt range, per-step cost,
-diffusive and advective bounds, final mass-balance error). Optionally writes:
+diffusive and advective bounds, final mass-balance error). Records to
+runs/<run_key>/ by default (hydrosim.record): an existing run with the same
+parameters is resumed and extended to --t-end-hr rather than recomputed (stats then
+cover the whole run; wall time and per-step cost only this invocation's substeps).
+--no-record runs in memory instead. Optionally writes:
 
 - --snapshots DIR: top-view PNGs of water depth at ~4 frames (log colour scale;
   dry cells tan, ocean navy).
 - --timeseries PATH: Q_in / Q_out, storage, relative mass error and dt vs time.
 
-Not the recorder/scrub viewer (build step 6). Imports pyvista directly, as an
+For interactive viewing use scripts/view_run.py. Imports pyvista directly, as an
 accepted exception to the triangulate.py/viz/-only rule (see triangulate.py's
 to_pyvista docstring) — a diagnostic script, not simulation code.
 """
@@ -25,12 +29,19 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
 
-from hydrosim.config import HydroConfig, MeshConfig, PartitionConfig, TerrainConfig
+from hydrosim.config import (
+    HydroConfig,
+    MeshConfig,
+    PartitionConfig,
+    RecordConfig,
+    TerrainConfig,
+)
 from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain
 from hydrosim.hydro.stepper import Problem, RunResult, run
 from hydrosim.mesh.state import MeshState, build_mesh
 from hydrosim.mesh.triangulate import to_pyvista
+from hydrosim.record import Recording, open_run
 from hydrosim.terrain.state import build_terrain
 
 CONFIG_CLASSES = (TerrainConfig, PartitionConfig, HydroConfig)
@@ -111,6 +122,30 @@ def save_timeseries(res: RunResult, path: str) -> None:
     print(f"Saved timeseries to {path}")
 
 
+def record_run(mesh, terrain, partition, hydro, rain, record, t_end):
+    """Start or resume the recorded run and extend it to t_end (rounded up to whole
+    frames, as run() does). Returns (RunResult of frames 0..t_end, wall time,
+    substeps taken by this call)."""
+    n_frames = int(np.ceil(t_end / record.frame_interval_s - 1e-9)) + 1
+    sim, recorder = open_run(mesh, terrain, partition, hydro, rain, record)
+    if sim.k > 0:
+        print(f"Resuming {recorder.run_dir} at frame {sim.k} (t = {sim.t / 3600:.2f} h)")
+    steps0, t0 = sim.steps, time.perf_counter()
+    with recorder:
+        while sim.k < n_frames - 1:
+            frame = sim.advance()
+            recorder.append(frame, sim.checkpoint())
+    wall = time.perf_counter() - t0
+    print(f"Recorded to {recorder.run_dir}")
+    res = Recording(recorder.run_dir).to_run_result()
+    # A run recorded further than this t_end: report up to t_end only.
+    sliced = {
+        f.name: getattr(res, f.name)[:n_frames]
+        for f in dataclasses.fields(res) if f.name != "active_idx"
+    }
+    return dataclasses.replace(res, **sliced), wall, sim.steps - steps0
+
+
 def main() -> None:
     """Parse args, build tiers, run, print stats, write optional outputs."""
     parser = argparse.ArgumentParser(description="Tier D Manning diffusive-wave QA run")
@@ -130,6 +165,8 @@ def main() -> None:
     parser.add_argument("--frame-min", type=float, default=10.0)
     parser.add_argument("--snapshots", type=str, default=None, help="PNG output dir")
     parser.add_argument("--timeseries", type=str, default=None, help="PNG path")
+    parser.add_argument("--no-record", action="store_true", help="run in memory only")
+    parser.add_argument("--runs-root", type=str, default=RecordConfig.root)
     args = parser.parse_args()
 
     def config_of(cls):
@@ -141,15 +178,17 @@ def main() -> None:
     hydro = config_of(HydroConfig)
     problem = Problem.from_tiers(mesh, terrain, partition)
 
-    t0 = time.perf_counter()
-    res = run(
-        problem,
-        hydro,
-        UniformRain(hydro.rain_mm_hr, hydro.rain_ramp_s),
-        args.t_end_hr * 3600.0,
-        args.frame_min * 60.0,
+    rain = UniformRain(hydro.rain_mm_hr, hydro.rain_ramp_s)
+    record = RecordConfig(
+        enabled=not args.no_record, frame_interval_s=args.frame_min * 60.0, root=args.runs_root
     )
-    wall = time.perf_counter() - t0
+    t_end = args.t_end_hr * 3600.0
+    if record.enabled:
+        res, wall, new_steps = record_run(mesh, terrain, partition, hydro, rain, record, t_end)
+    else:
+        t0 = time.perf_counter()
+        res = run(problem, hydro, rain, t_end, record.frame_interval_s)
+        wall, new_steps = time.perf_counter() - t0, int(res.n_steps[-1])
 
     steps = int(res.n_steps[-1])
     print(
@@ -158,7 +197,7 @@ def main() -> None:
         f"min diffusive bound={np.nanmin(res.dt_bound_min):.3g} s  "
         f"min advective bound={np.nanmin(res.adv_bound_min):.3g} s  "
         f"max dt taken={np.nanmax(res.max_dt):.3g} s\n"
-        f"wall={wall:.2f} s  per-step={1e3 * wall / max(steps, 1):.3f} ms  "
+        f"wall={wall:.2f} s  per-step={1e3 * wall / max(new_steps, 1):.3f} ms  "
         f"out/in={res.cum_out[-1] / res.cum_in[-1] if res.cum_in[-1] else float('nan'):.4f}  "
         f"max rel mass err={np.nanmax(mass_error(res), initial=0.0):.2e}  "
         f"min h={res.h.min():.2e} m"

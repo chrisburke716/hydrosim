@@ -15,7 +15,8 @@ uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
-uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries (see --help)
+uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record) (see --help)
+uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run; --replay to view only, --screenshot PNG (see --help)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -84,7 +85,10 @@ than building new meshes per test file.
 constants (`_POISSON_K` in `mesh/state.py`, `_TERRAIN_CODE_VERSION` in `terrain/state.py`,
 `_PARTITION_CODE_VERSION` in `hydro/partition.py` — Tier C isn't persisted, but runs key on it).
 When changing code that alters a tier's output for an unchanged config, bump/include the
-relevant constant, or stale cached arrays get served silently.
+relevant constant, or stale cached arrays get served silently. Recorded runs (`./runs/<run_key>/`,
+CWD-relative like the caches) key on `_STEPPER_CODE_VERSION` in `hydro/stepper.py` and are
+*resumed and extended* when the key matches — bump it for any change to the Tier D trajectory
+(stepper, conductance, rain, frame diagnostics), or new code silently appends to an old run.
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
