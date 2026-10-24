@@ -39,6 +39,12 @@ from hydrosim.hydro.rain import Rain
 from hydrosim.mesh.state import MeshState
 from hydrosim.terrain.state import TerrainState, terrain_key
 
+# Bump when a change alters the trajectory for unchanged config (substep rule, flux,
+# conductance, rain, frame diagnostics): recorded runs are keyed on config plus this
+# (hydrosim.record.run_key), and resuming appends to an existing run -- without a bump
+# new code would silently extend a run produced by old code.
+_STEPPER_CODE_VERSION = 1
+
 
 @dataclass(frozen=True)
 class Problem:

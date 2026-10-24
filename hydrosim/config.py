@@ -127,3 +127,25 @@ class HydroConfig:
             raise ValueError(f"need 0 < cfl <= 1, got {self.cfl}")
         if self.rain_ramp_s < 0.0:
             raise ValueError(f"rain_ramp_s must be >= 0, got {self.rain_ramp_s}")
+
+
+@dataclass(frozen=True)
+class RecordConfig:
+    """Run recording (DECISIONS #7; hydrosim.record).
+
+    enabled: always-on by default; False runs in memory only (the #7 disable flag).
+    frame_interval_s: fixed simulated-time frame cadence (s), part of the run key;
+        substeps land exactly on frame times, so it also caps dt (#3).
+    root: directory holding one subdirectory per run key, CWD-relative like the
+        tier caches.
+    """
+
+    enabled: bool = True
+    frame_interval_s: float = 600.0
+    root: str = "runs"
+
+    def __post_init__(self) -> None:
+        if not (0.0 < self.frame_interval_s < math.inf):
+            raise ValueError(
+                f"frame_interval_s must be finite and > 0, got {self.frame_interval_s}"
+            )
