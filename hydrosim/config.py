@@ -2,6 +2,11 @@ import math
 from dataclasses import dataclass
 
 FLOOR_MODES = ("none", "hard", "ramp")
+# Upper bound on TerrainConfig.coast_warp (build step 8 review). The warp tapers to 0
+# only between envelope_outer and the ring, so a large one pulls land past
+# envelope_outer into steep cliffs: at the default envelope none formed up to 0.175
+# (seeds 0-2), some did from 0.25 (up to ~570 m at 0.59).
+MAX_COAST_WARP = 0.2
 
 
 @dataclass(frozen=True)
@@ -38,7 +43,9 @@ class TerrainConfig:
         Deterministic generators (e.g. "cone") ignore it.
     relief: peak land height (m), reached at the domain centre by "cone".
     ring_depth: depth (m) of the ocean floor beyond envelope_outer; the ring bed sits
-        at z = -ring_depth. Must be positive so the ring is wet (DECISIONS #4).
+        at z = -ring_depth. Must be positive so the ring is wet (DECISIONS #4). With
+        coast_warp > 0 ("ridged") only the ring itself is exact: the band between
+        envelope_outer and the ring slopes down to -ring_depth instead of being flat.
     envelope_inner, envelope_outer: radial fractions of R over which the island
         envelope tapers from land (1) to ocean floor (0). 0 < inner < outer <= 1.
     base_wavelength: wavelength (m) of the first noise octave; octave k has
@@ -53,7 +60,7 @@ class TerrainConfig:
     coast_warp: coastline irregularity, the amplitude (fraction of R) of the
         low-frequency noise added to rho before the envelope. 0 = circular coast.
         Must be 0 when envelope_outer = 1 (the warp tapers to 0 between outer and
-        the ring, which needs outer < 1).
+        the ring, which needs outer < 1). At most MAX_COAST_WARP.
     """
 
     generator: str = "cone"
@@ -89,10 +96,8 @@ class TerrainConfig:
         for name in ("ridge_weight", "dome"):
             if not 0.0 <= getattr(self, name) <= 1.0:
                 raise ValueError(f"need 0 <= {name} <= 1, got {getattr(self, name)}")
-        if not 0.0 <= self.coast_warp < self.envelope_inner:
-            raise ValueError(
-                f"need 0 <= coast_warp < envelope_inner, got {self.coast_warp}"
-            )
+        if not 0.0 <= self.coast_warp <= MAX_COAST_WARP:
+            raise ValueError(f"need 0 <= coast_warp <= {MAX_COAST_WARP}, got {self.coast_warp}")
         if self.coast_warp > 0.0 and self.envelope_outer >= 1.0:
             raise ValueError("coast_warp > 0 needs envelope_outer < 1 (the warp's taper)")
 

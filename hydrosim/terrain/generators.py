@@ -137,7 +137,10 @@ def ridged(
     z = apply_envelope(f, rho', ...) with the coast-warped radius
     rho' = rho + coast_warp * n_c * tau(rho): n_c a _COAST_OCTAVES fBm at
     _COAST_WAVELENGTH_R * R, tau = smoothstep_down(rho, envelope_outer, 1) so the
-    warp vanishes at the ring and the ring bed stays exactly -ring_depth.
+    warp vanishes at the ring and the ring bed stays exactly -ring_depth. (The band
+    between envelope_outer and the ring is not flat: there tau < 1 still lets the
+    warp pull rho' inside the envelope, so it slopes down to -ring_depth;
+    MAX_COAST_WARP keeps it below sea level.)
 
     `rng` is split with spawn into independent ridged and coast streams, so e.g. a
     different octave count doesn't reshuffle the coastline. Pointwise in (x, y).
