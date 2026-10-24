@@ -7,11 +7,14 @@ diffusive and advective bounds, final mass-balance error). Records to
 runs/<run_key>/ by default (hydrosim.record): an existing run with the same
 parameters is resumed and extended to --t-end-hr rather than recomputed (stats then
 cover the whole run; wall time and per-step cost only this invocation's substeps).
---no-record runs in memory instead. Optionally writes:
+--no-record runs in memory instead. --until-steady stops at the first frame where
+the steady-state criterion (hydrosim.hydro.steady; --steady-criterion, --steady-tol)
+drops below tol, with --t-end-hr then a cap (default 240 h). Optionally writes:
 
 - --snapshots DIR: top-view PNGs of water depth at ~4 frames (log colour scale;
   dry cells tan, ocean navy).
-- --timeseries PATH: Q_in / Q_out, storage, relative mass error and dt vs time.
+- --timeseries PATH: Q_in / Q_out, storage, relative mass error, dt and the
+  steady-state criteria vs time.
 
 For interactive viewing use scripts/view_run.py. Imports pyvista directly, as an
 accepted exception to the triangulate.py/viz/-only rule (see triangulate.py's
@@ -37,8 +40,9 @@ from hydrosim.config import (
     TerrainConfig,
 )
 from hydrosim.hydro.partition import build_partition
-from hydrosim.hydro.rain import UniformRain
-from hydrosim.hydro.stepper import Problem, RunResult, run
+from hydrosim.hydro import steady
+from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
+from hydrosim.hydro.stepper import Problem, RunResult, Simulation, frames_to_result
 from hydrosim.mesh.state import MeshState, build_mesh
 from hydrosim.mesh.triangulate import to_pyvista
 from hydrosim.record import Recording, open_run
@@ -94,9 +98,9 @@ def save_snapshots(mesh: MeshState, res: RunResult, out_dir: Path) -> None:
         print(f"Saved {path}")
 
 
-def save_timeseries(res: RunResult, path: str) -> None:
+def save_timeseries(res: RunResult, path: str, frame_interval: float, rain_m_s: float) -> None:
     """Q_in/Q_out (frame-averaged), storage, mass error, dt, and the steady-state
-    candidates max |dh/dt| and dq_rel vs time."""
+    criteria (hydrosim.hydro.steady, ~1 h windows) plus per-frame dq_rel vs time."""
     t_hr = res.t / 3600.0
     dt_frame = np.diff(res.t)
     fig, axes = plt.subplots(5, 1, figsize=(7, 11), sharex=True)
@@ -116,10 +120,12 @@ def save_timeseries(res: RunResult, path: str) -> None:
     axes[3].set_yscale("log")
     axes[3].set_ylabel("dt (s)")
     axes[3].legend()
-    axes[4].semilogy(t_hr[1:], res.max_dhdt[1:], label="max |dh/dt| (m/s)")
-    axes[4].semilogy(t_hr[1:], res.dq_rel[1:], label="dq_rel (per frame)")
-    axes[4].semilogy(t_hr[1:], res.dq_rel_window[1:], label="dq_rel (~1 h window)")
-    axes[4].set_ylabel("steady-state")
+    labels = {"mass": "|ΔI − ΔO| / ΔI", "dhdt": "max |dh/dt| / rain", "dq": "dq_rel (~1 h)"}
+    for name in steady.CRITERIA:
+        series = steady.criterion_series(res, frame_interval, rain_m_s, name)
+        axes[4].semilogy(t_hr[1:], series[1:], label=labels[name])
+    axes[4].semilogy(t_hr[1:], res.dq_rel[1:], label="dq_rel (per frame)", lw=0.6, alpha=0.6)
+    axes[4].set_ylabel("steady-state (~1 h)")
     axes[4].set_xlabel("t (hr)")
     axes[4].legend()
     fig.tight_layout()
@@ -128,28 +134,79 @@ def save_timeseries(res: RunResult, path: str) -> None:
     print(f"Saved timeseries to {path}")
 
 
-def record_run(mesh, terrain, partition, hydro, rain, record, t_end):
+def first_steady(scalars, frame_interval: float, stop) -> int | None:
+    """First frame where stop = (criterion, tol, rain_m_s) holds, or None."""
+    criterion, tol, rain_m_s = stop
+    hits = np.flatnonzero(steady.criterion_series(scalars, frame_interval, rain_m_s, criterion) < tol)
+    return int(hits[0]) if len(hits) else None
+
+
+def slice_frames(res: RunResult, n: int) -> RunResult:
+    """Frames 0 .. n - 1 of res."""
+    return dataclasses.replace(res, **{
+        f.name: getattr(res, f.name)[:n] for f in dataclasses.fields(res) if f.name != "active_idx"
+    })
+
+
+def record_run(mesh, terrain, partition, hydro, rain, record, t_end, stop=None):
     """Start or resume the recorded run and extend it to t_end (rounded up to whole
-    frames, as run() does). Returns (RunResult of frames 0..t_end, wall time,
-    substeps taken by this call)."""
+    frames, as run() does) or, given stop = (criterion, tol, rain_m_s), to the first
+    steady frame if that comes sooner (frames already recorded count). Returns
+    (RunResult of frames 0..end, wall time, substeps taken by this call, steady
+    frame or None)."""
     n_frames = int(np.ceil(t_end / record.frame_interval_s - 1e-9)) + 1
     sim, recorder = open_run(mesh, terrain, partition, hydro, rain, record)
     if sim.k > 0:
         print(f"Resuming {recorder.run_dir} at frame {sim.k} (t = {sim.t / 3600:.2f} h)")
     steps0, t0 = sim.steps, time.perf_counter()
+    k_steady = None
     with recorder:
-        while sim.k < n_frames - 1:
-            frame = sim.advance()
-            recorder.append(frame, sim.checkpoint())
+        rec = Recording(recorder.run_dir)
+        while True:
+            if stop is not None:
+                k_steady = first_steady(rec.scalars, record.frame_interval_s, stop)
+                if k_steady is not None and k_steady < n_frames:
+                    break
+                k_steady = None
+            if sim.k >= n_frames - 1:
+                break
+            recorder.append(sim.advance(), sim.checkpoint())
+            rec.refresh()
     wall = time.perf_counter() - t0
     print(f"Recorded to {recorder.run_dir}")
     res = Recording(recorder.run_dir).to_run_result()
-    # A run recorded further than this t_end: report up to t_end only.
-    sliced = {
-        f.name: getattr(res, f.name)[:n_frames]
-        for f in dataclasses.fields(res) if f.name != "active_idx"
-    }
-    return dataclasses.replace(res, **sliced), wall, sim.steps - steps0
+    # A run recorded further than this t_end (or than the steady frame): report up
+    # to there only.
+    end = n_frames if k_steady is None else k_steady + 1
+    return slice_frames(res, end), wall, sim.steps - steps0, k_steady
+
+
+def memory_run(problem, hydro, rain, frame_interval, t_end, stop=None):
+    """In-memory equivalent of record_run (no resume): the stepper.run() loop, with
+    the same optional steady stop. Returns (RunResult, wall, substeps, steady frame
+    or None)."""
+    n_frames = int(np.ceil(t_end / frame_interval - 1e-9)) + 1
+    t0 = time.perf_counter()
+    sim = Simulation(problem, hydro, rain, frame_interval)
+    act = problem.active_idx
+    frames, rows = [], []
+    k_steady = None
+    columns = {name: [] for name in ("cum_in", "cum_out", "max_dhdt", "dq_rel_window")}
+    while True:
+        frame = sim.initial_frame() if not frames else sim.advance()
+        rows.append(frame.h[act].astype(np.float32))
+        frames.append(dataclasses.replace(frame, h=None))
+        for name, values in columns.items():
+            values.append(getattr(frame, name))
+        if stop is not None:
+            arrays = {name: np.array(values) for name, values in columns.items()}
+            k_steady = first_steady(arrays, frame_interval, stop)
+            if k_steady is not None:
+                break
+        if sim.k >= n_frames - 1:
+            break
+    wall = time.perf_counter() - t0
+    return frames_to_result(frames, act, np.array(rows)), wall, sim.steps, k_steady
 
 
 def main() -> None:
@@ -167,12 +224,17 @@ def main() -> None:
                 type=type(field.default),
                 default=field.default,
             )
-    parser.add_argument("--t-end-hr", type=float, default=6.0)
+    parser.add_argument("--t-end-hr", type=float, default=None,
+                        help="end time; a cap with --until-steady (default 6, or 240 then)")
     parser.add_argument("--frame-min", type=float, default=10.0)
     parser.add_argument("--snapshots", type=str, default=None, help="PNG output dir")
     parser.add_argument("--timeseries", type=str, default=None, help="PNG path")
     parser.add_argument("--no-record", action="store_true", help="run in memory only")
     parser.add_argument("--runs-root", type=str, default=RecordConfig.root)
+    parser.add_argument("--until-steady", action="store_true",
+                        help="stop at the first steady frame (see hydrosim.hydro.steady)")
+    parser.add_argument("--steady-criterion", choices=steady.CRITERIA, default=steady.DEFAULT_CRITERION)
+    parser.add_argument("--steady-tol", type=float, default=steady.DEFAULT_TOL)
     args = parser.parse_args()
 
     def config_of(cls):
@@ -188,22 +250,34 @@ def main() -> None:
     record = RecordConfig(
         enabled=not args.no_record, frame_interval_s=args.frame_min * 60.0, root=args.runs_root
     )
-    t_end = args.t_end_hr * 3600.0
+    t_end_hr = args.t_end_hr if args.t_end_hr is not None else (240.0 if args.until_steady else 6.0)
+    t_end = t_end_hr * 3600.0
+    rain_m_s = mm_per_hr_to_m_per_s(hydro.rain_mm_hr)
+    stop = (args.steady_criterion, args.steady_tol, rain_m_s) if args.until_steady else None
     if record.enabled:
-        res, wall, new_steps = record_run(mesh, terrain, partition, hydro, rain, record, t_end)
+        res, wall, new_steps, k_steady = record_run(
+            mesh, terrain, partition, hydro, rain, record, t_end, stop
+        )
     else:
-        t0 = time.perf_counter()
-        res = run(problem, hydro, rain, t_end, record.frame_interval_s)
-        wall, new_steps = time.perf_counter() - t0, int(res.n_steps[-1])
+        res, wall, new_steps, k_steady = memory_run(
+            problem, hydro, rain, record.frame_interval_s, t_end, stop
+        )
+    if stop is not None:
+        if k_steady is None:
+            print(f"Not steady by the {t_end_hr:g} h cap ({args.steady_criterion} >= {args.steady_tol:g})")
+        else:
+            print(f"Steady at t = {res.t[k_steady] / 3600:.2f} h "
+                  f"({args.steady_criterion} < {args.steady_tol:g}, frame {k_steady})")
 
     steps = int(res.n_steps[-1])
+    per_step = f"{1e3 * wall / new_steps:.3f} ms" if new_steps else "n/a (nothing new to run)"
     print(
         f"N={len(mesh.points)} active={partition.active_idx.size}  "
         f"t_end={res.t[-1] / 3600:.2f} h  substeps={steps}  "
         f"min diffusive bound={np.nanmin(res.dt_bound_min):.3g} s  "
         f"min advective bound={np.nanmin(res.adv_bound_min):.3g} s  "
         f"max dt taken={np.nanmax(res.max_dt):.3g} s\n"
-        f"wall={wall:.2f} s  per-step={1e3 * wall / max(new_steps, 1):.3f} ms  "
+        f"wall={wall:.2f} s  per-step={per_step}  "
         f"out/in={res.cum_out[-1] / res.cum_in[-1] if res.cum_in[-1] else float('nan'):.4f}  "
         f"max rel mass err={np.nanmax(mass_error(res), initial=0.0):.2e}  "
         f"min h={res.h.min():.2e} m"
@@ -212,7 +286,7 @@ def main() -> None:
     if args.snapshots:
         save_snapshots(mesh, res, Path(args.snapshots))
     if args.timeseries:
-        save_timeseries(res, args.timeseries)
+        save_timeseries(res, args.timeseries, record.frame_interval_s, rain_m_s)
 
 
 if __name__ == "__main__":
