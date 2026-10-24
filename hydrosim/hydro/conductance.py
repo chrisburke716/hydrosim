@@ -74,6 +74,10 @@ def edge_conductance(
     a rule that doesn't depend on entry direction, so every input to K is symmetric
     under (i, j) -> (j, i) and K_ij == K_ji bit-exactly (antisymmetric flux; and
     stable_dt sees one stiffness per edge -- ties are where K peaks at K_max).
+    Known degenerate case (accepted in step 5 review): a *dry* active vertex with
+    z exactly == sea_level next to the ocean ties with it and takes the ocean's
+    depth, so K = K_max and stable_dt collapses (~0.01 s) though the flux is zero.
+    Continuous generators never hit it; terrain that clamps z to sea level would.
     """
     eta_row, eta_col = eta[rows], eta[indices]
     h_row, h_col = h[rows], h[indices]

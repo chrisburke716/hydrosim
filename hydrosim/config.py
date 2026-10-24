@@ -92,8 +92,10 @@ class HydroConfig:
     h_min: floor depth scale (m); unused when floor_mode = "none".
     rain_mm_hr: R0, the domain-mean rain rate (mm/hr; converted to m/s once, at the
         Rain boundary). Reference: ~1 moderate, ~10 heavy, ~50 extreme.
-    cfl: safety factor c on the explicit diffusive bound dt <= c min_i A_i / sum_j
-        w_ij K_ij; 0 < cfl <= 1 (above 1 forward Euler is unstable).
+    cfl: safety factor c on both dt bounds, the explicit diffusive one
+        dt <= c min_i A_i / sum_j w_ij K_ij and the advective one dt <= c min d / v
+        (the latter a step-5 addition to DECISIONS #3; see stepper.advective_dt);
+        0 < cfl <= 1 (above 1 forward Euler is unstable).
     rain_ramp_s: onset ramp t_ramp (s): rain rises linearly from 0 to R0 over
         [0, t_ramp], with dt <= t_ramp / 10 during the ramp (DECISIONS #3/#5).
         Avoids a dry start's first substep spanning a whole frame (nothing conducts,

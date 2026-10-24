@@ -62,7 +62,10 @@ def dry_start_run(mesh, tmp_path_factory):
     """cone_pit, dry start, 50 mm/hr (default 600 s onset ramp) for 1 hour in
     10-minute frames, default Manning K. No lake forms on this mesh within the hour,
     so K stays below K_max and the advective bound (~36 s) sets dt after the ramp
-    (the cap is exercised by the lake-at-rest and K-symmetry tests). The ramp's
+    (the cap is exercised by the lake-at-rest and K-symmetry tests). cfl = 1, the
+    largest valid value: at the bare per-edge d/v a multi-outlet cell can export
+    more than it holds, so the positivity limiter engages and the mass check
+    covers limited steps (at the default cfl = 0.5 it doesn't, by design). The ramp's
     t_ramp/10 = 60 s cap bounds the first, all-dry substeps (whose bounds are
     infinite). Runoff reaches the coast well within the hour. Built in its own temp CWD for
     the same reason as conftest's meshes (module fixtures run before the autouse
@@ -73,7 +76,7 @@ def dry_start_run(mesh, tmp_path_factory):
         problem = _cone_pit_problem(mesh)
     finally:
         os.chdir(previous)
-    config = HydroConfig(rain_mm_hr=50.0)
+    config = HydroConfig(rain_mm_hr=50.0, cfl=1.0)
     result = run(problem, config, UniformRain(config.rain_mm_hr, config.rain_ramp_s), 3600.0, 600.0)
     return problem, config, result
 
@@ -209,11 +212,11 @@ def test_stable_dt_closed_form():
 
 def test_advective_dt_closed_form():
     """d = 10 m on every chain edge: v = [2.857..., 0, 1, 0] -> min d / v = 3.5 s
-    (from the faster edge); nothing flowing -> inf."""
+    (from the faster edge), times cfl = 0.5 -> 1.75 s; nothing flowing -> inf."""
     problem = _chain_problem()
     v = np.array([1.0 / 0.35, 0.0, 1.0, 0.0])
-    assert advective_dt(problem, v) == pytest.approx(3.5)
-    assert advective_dt(problem, np.zeros(4)) == np.inf
+    assert advective_dt(problem, v, 0.5) == pytest.approx(1.75)
+    assert advective_dt(problem, np.zeros(4), 0.5) == np.inf
 
 
 def test_rain_unit_conversion():

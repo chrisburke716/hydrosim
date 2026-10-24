@@ -226,14 +226,21 @@ def stable_dt(problem: Problem, K_edge: np.ndarray, cfl: float) -> float:
     return cfl * float(np.min(problem.A[problem.active_idx][conducting] / row_sum[conducting]))
 
 
-def advective_dt(problem: Problem, v: np.ndarray) -> float:
-    """Advective / accuracy bound min_e d_e / v_e over entries that flow (v > 0)
-    (DECISIONS #3, Delta x / v_max taken per edge; no cfl factor, as written there).
-    Returns inf when nothing flows."""
+def advective_dt(problem: Problem, v: np.ndarray, cfl: float) -> float:
+    """Advective / accuracy bound cfl * min_e d_e / v_e over entries that flow
+    (v > 0) (DECISIONS #3's Delta x / v_max, taken per edge). Returns inf when
+    nothing flows.
+
+    The cfl factor is a step-5 deviation from #3 as written (which applies c to the
+    diffusive term only), agreed after code review: a cell drains through several
+    downhill edges at once, so a step at the bare per-edge d/v could export up to
+    ~1.15x what the cell holds, and the positivity limiter -- meant as a rare
+    backstop (#2) -- clipped ~20 hillslope cells every frame. At cfl = 0.5 the
+    worst case is ~0.6x."""
     flowing = v > 0.0
     if not flowing.any():
         return np.inf
-    return float(np.min(problem.d[flowing] / v[flowing]))
+    return cfl * float(np.min(problem.d[flowing] / v[flowing]))
 
 
 def step(
@@ -358,7 +365,7 @@ def run(
             )
             remaining = t_target - t
             bound = stable_dt(problem, flow.K, config.cfl)
-            adv = advective_dt(problem, flow.v)
+            adv = advective_dt(problem, flow.v, config.cfl)
             dt = min(bound, adv, rain.dt_cap(t), remaining)
             h_state, fl = step(problem, h_state, eta, flow.K, rain.rate(t), dt)
             # Snap onto the frame time when this substep (nearly) reaches it, so

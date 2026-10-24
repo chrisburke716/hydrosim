@@ -22,6 +22,21 @@ Your decisions:
 - The floor defaults to `ramp` with h_min = 1 mm.
 - Manning is the only conductance; `HydroConfig.K` is dropped.
 
+> **Revised after code review (2026-10-23).** The first two items are your decisions.
+> 1. **cfl now applies to the advective bound too.**
+>    - The bound is dt_adv = cfl · min d/v. DECISIONS §3 applies c to the diffusive term only, so
+>      this deviates from §3 as written.
+>    - At the bare per-edge d/v, a cell draining through several downhill edges could export up
+>      to 1.15× its contents. The limiter, meant as §2's rare backstop, clipped about 20
+>      hillslope cells per frame.
+>    - The tier-1 mass test now runs at cfl = 1 so that it still covers limited steps.
+> 2. **The early-time frame-interval dt is accepted and documented.** While films are thin both
+>    bounds exceed a frame, so dt is the frame interval, which §3 lists as a bound. To revisit
+>    when Step 6 sets recording cadences.
+> 3. **A degenerate coastline tie is accepted and documented in `edge_conductance`.** It needs a
+>    dry vertex at z exactly equal to sea_level; that vertex takes the ocean's depth, giving
+>    K = K_max.
+
 ## Numerics (DECISIONS §2/§3, as written)
 
 For each directed CSR entry e = (i, j):
