@@ -15,8 +15,11 @@ uv run python scripts/mesh_quality_report.py   # Tier A mesh diagnostics (see --
 uv run python scripts/mesh_render.py           # Tier A mesh visual QA render (see --help for args)
 uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs-rho profile (see --help)
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
-uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record) (see --help)
+uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record); --until-steady (see --help)
 uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run; --replay to view only, --screenshot PNG (see --help)
+uv run python scripts/benchmark_step.py        # per-substep cost vs N, numpy reference vs numba kernels
+uv run python scripts/kmax_sweep.py            # K_max convergence/cost on cone_lake (recorded, resumable; --plot PNG)
+uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs a Q_out "truth" time per run
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -91,6 +94,14 @@ CWD-relative like the caches) key on `_STEPPER_CODE_VERSION` in `hydro/stepper.p
 (stepper, conductance, rain, frame diagnostics), or new code silently appends to an old run.
 One writer per run (flock in `record.open_run`): don't point a live `view_run.py` at a run
 `hydro_run.py` is writing — use `view_run.py --replay`, which re-reads the files every 2 s.
+
+**The numba kernels mirror a numpy reference, bit for bit.** `hydro/kernel.py` re-implements
+`conductance.edge_conductance` + `stepper.stable_dt`/`advective_dt`/`step` and
+`Simulation` runs it by default (`backend="numpy"` selects the reference). It is bit-identical
+because every per-row sum runs in CSR entry order, as numpy's `bincount` does, and the pairwise
+numpy sums (Q_in, Q_out) stay in numpy. Change the two together: `tests/test_kernel.py` asserts
+exact equality, so a one-sided change fails there. No `fastmath`/`parallel`, both of which
+would break that. A trajectory change still needs the `_STEPPER_CODE_VERSION` bump.
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
