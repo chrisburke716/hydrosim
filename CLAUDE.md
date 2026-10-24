@@ -19,7 +19,7 @@ uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-s
 uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run; --replay to view only, --screenshot PNG (see --help)
 uv run python scripts/benchmark_step.py        # per-substep cost vs N, numpy reference vs numba kernels
 uv run python scripts/kmax_sweep.py            # K_max convergence/cost on cone_lake (recorded, resumable; --plot PNG)
-uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs a Q_out "truth" time per run
+uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs Q_out / depth-field "truth" times per run
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
@@ -100,9 +100,16 @@ One writer per run (flock in `record.open_run`): don't point a live `view_run.py
 `Simulation` runs it by default (`backend="numpy"` selects the reference). It is bit-identical
 because every per-row sum runs in CSR entry order, as numpy's `bincount` does, and the pairwise
 numpy sums (Q_in, Q_out) stay in numpy. Change the two together: `tests/test_kernel.py` asserts
-exact equality, so a one-sided change fails there. No `fastmath`/`parallel` in our kernels, both of which
-would break that (numba's own `np.cbrt` relies on a local fastmath rewrite to libm `cbrt`;
-`test_numba_cbrt_matches_numpy` guards it). A trajectory change still needs the `_STEPPER_CODE_VERSION` bump.
+exact equality, so a one-sided change fails there. No `fastmath`/`parallel` in our kernels, both
+of which would break that (numba's own `np.cbrt` relies on a local fastmath rewrite to libm
+`cbrt`; `test_numba_cbrt_matches_numpy` guards it). A trajectory change still needs the
+`_STEPPER_CODE_VERSION` bump.
+
+**Pick the analytic terrain for the behaviour you need.** `cone` has no closed basins and
+reaches a true steady state. `cone_pit`'s sub-sea-level pit exists for the Tier C tests: it
+takes ~a simulated year to fill at 10 mm/hr, so it never spills in practice. `cone_lake` is
+a shallow basin that spills at ~17 h and then carries throughflow, so use it for anything
+lake- or K_max-related.
 
 **QA scripts may import PyVista directly.** `scripts/*_render.py` are diagnostic, outside the
 simulation/viz path — an accepted exception to `HYDROSIM_PLAN.md` §4's PyVista seam (see
