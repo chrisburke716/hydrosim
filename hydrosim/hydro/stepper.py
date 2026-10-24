@@ -29,7 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydrosim.config import HydroConfig
-from hydrosim.diagnostics.depressions import priority_flood
+from hydrosim.diagnostics.depressions import spill_surface
 from hydrosim.hydro import kernel
 from hydrosim.hydro.conductance import _SQRT_S_EPS, EdgeFlow, edge_conductance
 from hydrosim.hydro.partition import (
@@ -236,8 +236,11 @@ def initial_h(problem: Problem, prefill: bool = False) -> np.ndarray:
     """
     h = np.where(problem.dirichlet, problem.sea_level - problem.z, 0.0)
     if prefill:
-        z_eff = np.where(problem.dirichlet, problem.sea_level, problem.z)
-        fill = priority_flood(z_eff, problem.indptr, problem.indices, problem.dirichlet)
+        fill = spill_surface(
+            problem.z, problem.indptr, problem.indices, problem.dirichlet, problem.sea_level
+        )
+        if not np.all(np.isfinite(fill[problem.active_idx])):
+            raise ValueError("prefill: some active vertices have no path to a Dirichlet vertex")
         lake = ~problem.dirichlet & (fill > problem.z)
         h[lake] = (fill - problem.z)[lake]
     return h

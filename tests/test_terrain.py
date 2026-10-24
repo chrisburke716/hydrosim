@@ -179,9 +179,10 @@ def test_ridged_dome_one_is_the_cone():
 
 
 @pytest.mark.parametrize("warp", [0.0, 0.08, 0.59])
-def test_ridged_ring_and_collar_exact(mesh, warp):
+def test_ridged_ring_bed_exact(mesh, warp):
     """The coast warp tapers to 0 at the ring, so the ring bed is exactly -ring_depth
-    even at the largest warp the config allows."""
+    even at a large warp (the band between envelope_outer and the ring can still be
+    warped above it)."""
     cfg = dataclasses.replace(RIDGED, coast_warp=warp)
     z = build_terrain(mesh, cfg).z
     np.testing.assert_array_equal(z[: mesh.n_ring], -cfg.ring_depth)
@@ -235,6 +236,7 @@ def test_build_terrain_cache_round_trip(mesh, monkeypatch: pytest.MonkeyPatch):
         {"envelope_inner": 0.95, "envelope_outer": 0.6},
         {"base_wavelength": 0.0},
         {"octaves": 0},
+        {"octaves": 2.5},
         {"persistence": 0.0},
         {"persistence": 1.5},
         {"ridge_weight": -0.1},

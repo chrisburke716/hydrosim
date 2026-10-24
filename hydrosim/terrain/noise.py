@@ -74,7 +74,9 @@ def _fade(t: np.ndarray) -> np.ndarray:
 def gradient_noise(px: np.ndarray, py: np.ndarray, table: NoiseTable) -> np.ndarray:
     """2D Perlin gradient noise at lattice coordinates (px, py), in [-1, 1].
 
-    Exactly 0 at integer lattice points; periodic with period 256 in both axes.
+    Exactly 0 at integer lattice points; periodic with period 256 in both axes (an
+    octave repeats every 256 wavelengths -- far beyond the domain at the defaults,
+    but a tiny base_wavelength on a huge R would tile visibly).
     """
     x0, y0 = np.floor(px), np.floor(py)
     fx, fy = px - x0, py - y0

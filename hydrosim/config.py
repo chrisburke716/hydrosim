@@ -82,8 +82,8 @@ class TerrainConfig:
             )
         if not (0.0 < self.base_wavelength < math.inf):
             raise ValueError(f"base_wavelength must be finite and > 0, got {self.base_wavelength}")
-        if self.octaves < 1:
-            raise ValueError(f"octaves must be >= 1, got {self.octaves}")
+        if not isinstance(self.octaves, int) or self.octaves < 1:
+            raise ValueError(f"octaves must be an int >= 1, got {self.octaves!r}")
         if not 0.0 < self.persistence <= 1.0:
             raise ValueError(f"need 0 < persistence <= 1, got {self.persistence}")
         for name in ("ridge_weight", "dome"):

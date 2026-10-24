@@ -5,7 +5,7 @@ a terrain makes, and how long they would take to fill).
 
 Columns:
     zmax, peak/relief  highest bed (m) and its fraction of --relief
-    land%              area fraction of the disc with z > sea level
+    land%              area fraction of the disc that is active (not Dirichlet ocean)
     coast              z = sea-level contour length / circumference of the circle of
                        equal land area (1 = circular coast; the warp raises it)
     lam/2r             finest octave wavelength over 2r (< 1: octaves past Nyquist)
@@ -31,7 +31,7 @@ import time
 import numpy as np
 
 from hydrosim.config import MeshConfig, PartitionConfig, TerrainConfig
-from hydrosim.diagnostics.depressions import basin_labels, priority_flood
+from hydrosim.diagnostics.depressions import basin_labels, spill_surface
 from hydrosim.hydro.partition import build_partition
 from hydrosim.mesh.state import build_mesh
 from hydrosim.terrain.envelope import radial_fraction
@@ -70,7 +70,7 @@ def anisotropy(points: np.ndarray, tris: np.ndarray, z: np.ndarray, mask: np.nda
     gy = (dz2 * e1[:, 0] - dz1 * e2[:, 0]) / det
     hist, _ = np.histogram(np.mod(np.arctan2(gy, gx), np.pi), bins=12, range=(0, np.pi),
                            weights=np.hypot(gx, gy))
-    return float(hist.max() / hist.min())
+    return float(hist.max() / hist.min()) if hist.min() > 0 else np.nan  # empty bin
 
 
 def stats_row(mesh, config: TerrainConfig, sea_level: float, rain_mm_hr: float) -> dict:
@@ -83,12 +83,13 @@ def stats_row(mesh, config: TerrainConfig, sea_level: float, rain_mm_hr: float) 
     terrain = TerrainState(z=z, config=config, key=terrain_key(mesh, config))
     partition = build_partition(mesh, terrain, PartitionConfig(sea_level=sea_level))
     indptr, indices = mesh.csr_pattern
-    fill = priority_flood(z, indptr, indices, partition.dirichlet)
+    fill = spill_surface(z, indptr, indices, partition.dirichlet, sea_level)
     labels = basin_labels(fill, z, indptr, indices)
     A = np.where(mesh.interior_mask, mesh.A, 0.0)
 
-    land = z > sea_level
-    land_area = A[land].sum()
+    # Land = the active (non-Dirichlet) set, so inland sub-sea basins count as land,
+    # as they do for the solver and the basin stats below.
+    land_area = A[~partition.dirichlet].sum()
     in_basin = labels >= 0
     basin_area = A[in_basin].sum()
     volume = (A * np.where(in_basin, fill - z, 0.0)).sum()
@@ -134,6 +135,8 @@ def main() -> None:
     seeds = args.terrain_seeds or [base.terrain_seed]
     if args.sweep:
         name, *raw = args.sweep
+        if not raw:
+            parser.error("--sweep needs FIELD and at least one value")
         if name not in {f.name for f in fields}:
             parser.error(f"--sweep: {name!r} is not a TerrainConfig field")
         kind = type(getattr(base, name))

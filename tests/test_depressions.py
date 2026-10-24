@@ -1,7 +1,7 @@
 """Priority flood + basin labels on a hand-built path graph (build step 8)."""
 import numpy as np
 
-from hydrosim.diagnostics.depressions import basin_labels, priority_flood
+from hydrosim.diagnostics.depressions import basin_labels, priority_flood, spill_surface
 
 
 def path_csr(n: int):
@@ -27,3 +27,18 @@ def test_priority_flood_and_labels_closed_form():
     np.testing.assert_array_equal(
         basin_labels(fill, z, indptr, indices), [-1, -1, 0, 0, 0, 0, -1, 1, -1, 2]
     )
+
+
+def test_spill_surface_pins_ocean_at_sea_level():
+    """Ocean vertex 0 (bed -5, surface pinned at sea level 1): vertex 1 (z = 0.5,
+    below sea level but cut off by the rim at 2) fills to 2; vertex 3 (z = 0) next
+    to the ocean fills to 1, the sea surface, not the ocean bed -- and the ocean
+    vertex itself is not a basin."""
+    z = np.array([-5.0, 0.5, 2.0, 0.0])
+    # edges: 0-3, 3-2, 2-1
+    indptr = np.array([0, 1, 2, 4, 6])
+    indices = np.array([3, 2, 1, 3, 0, 2])
+    seeds = np.array([True, False, False, False])
+    fill = spill_surface(z, indptr, indices, seeds, 1.0)
+    np.testing.assert_array_equal(fill, [-5.0, 2.0, 2.0, 1.0])
+    np.testing.assert_array_equal(basin_labels(fill, z, indptr, indices), [-1, 0, -1, 1])

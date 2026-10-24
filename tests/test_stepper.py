@@ -498,3 +498,20 @@ def test_prefill_fills_closed_basins_to_spill(fine_mesh):
     rim = rim[~lake[rim]]
     np.testing.assert_allclose(eta[0], terrain.z[rim].min(), rtol=0, atol=1e-9)
     np.testing.assert_array_equal(full[~lake], dry[~lake])
+
+
+def test_prefill_rejects_unreachable_vertices():
+    """Vertices 0-1 are linked to each other but not to the Dirichlet vertex 2, so
+    they have no spill level (fill = inf)."""
+    problem = Problem.from_arrays(
+        points=np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
+        z=np.array([1.0, 0.0, -10.0]),
+        A=np.array([100.0, 50.0, np.nan]),
+        indptr=np.array([0, 1, 2, 2]),
+        indices=np.array([1, 0]),
+        w=np.full(2, 2.0),
+        dirichlet=np.array([False, False, True]),
+        sea_level=0.0,
+    )
+    with pytest.raises(ValueError, match="no path"):
+        initial_h(problem, prefill=True)

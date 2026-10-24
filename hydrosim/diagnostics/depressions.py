@@ -35,6 +35,20 @@ def priority_flood(
     return fill
 
 
+def spill_surface(
+    z: np.ndarray, indptr: np.ndarray, indices: np.ndarray, dirichlet: np.ndarray,
+    sea_level: float,
+) -> np.ndarray:
+    """priority_flood seeded from the Dirichlet ocean with its surface pinned at
+    sea_level (the solver's eta there), not its bed: the one convention shared by
+    the prefilled initial condition and the QA scripts. On the Dirichlet vertices
+    themselves it returns their bed z, so fill > z marks closed depressions only
+    (the ocean is not a basin)."""
+    fill = priority_flood(np.where(dirichlet, sea_level, z), indptr, indices, dirichlet)
+    fill[dirichlet] = z[dirichlet]
+    return fill
+
+
 def basin_labels(
     fill: np.ndarray, z: np.ndarray, indptr: np.ndarray, indices: np.ndarray
 ) -> np.ndarray:

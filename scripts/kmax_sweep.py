@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from hydrosim.config import HydroConfig, MeshConfig, PartitionConfig, RecordConfig, TerrainConfig
-from hydrosim.diagnostics.depressions import basin_labels, priority_flood
+from hydrosim.diagnostics.depressions import basin_labels, spill_surface
 from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain
 from hydrosim.mesh.state import build_mesh
@@ -70,7 +70,7 @@ def main() -> None:
     parser.add_argument("--runs-root", default=RecordConfig.root)
     parser.add_argument("--plot", default=None, help="PNG path for the overlay plot")
     parser.add_argument("--n-lakes", type=int, default=3, help="largest closed basins to report")
-    parser.add_argument("--prefill", action="store_true",
+    parser.add_argument("--prefill", action=argparse.BooleanOptionalAction, default=False,
                         help="start with closed basins full (HydroConfig.prefill)")
     args = parser.parse_args()
 
@@ -80,7 +80,7 @@ def main() -> None:
     ))
     partition = build_partition(mesh, terrain, PartitionConfig())
     indptr, indices = mesh.csr_pattern
-    fill = priority_flood(terrain.z, indptr, indices, partition.dirichlet)
+    fill = spill_surface(terrain.z, indptr, indices, partition.dirichlet, partition.config.sea_level)
     act = partition.active_idx
     labels = basin_labels(fill, terrain.z, indptr, indices)[act]
     sizes = np.bincount(labels[labels >= 0])
