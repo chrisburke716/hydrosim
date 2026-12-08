@@ -1,7 +1,8 @@
 # hydrosim
 
 Personal, local-only procedural terrain + river/lake simulation. Architecture and numerics are
-already settled — see `docs/HYDROSIM_PLAN.md` (read first) and `docs/HYDROSIM_DECISIONS.md`.
+already settled — see `docs/HYDROSIM_PLAN.md` (read first) and `docs/HYDROSIM_DECISIONS.md`;
+`docs/SIMULATION_SCHEME.md` is an explanatory write-up of the physics and numerics.
 Ask before deviating from a decision in either doc; if an implementation finding contradicts
 one, surface it rather than silently adapting. Check `.claude/notes/` for the current
 implementation plan/status before starting new work.
@@ -22,6 +23,7 @@ uv run python scripts/benchmark_step.py        # per-substep cost vs N, numpy re
 uv run python scripts/kmax_sweep.py            # K_max convergence/cost, per-lake level/tilt; cone_lake default, --generator ridged --prefill for real terrain (--plot PNG)
 uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs Q_out / depth-field "truth" times per run
 uv run python scripts/accumulation_compare.py runs/<key>  # accumulation vs sim through-flow + catchment map/balance PNGs (--frame, --timeseries)
+uv run python scripts/doc_figures.py           # regenerate the new figures in docs/SIMULATION_SCHEME.md (docs/images/scheme-*.png)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
