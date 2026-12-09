@@ -165,7 +165,11 @@ def throughflow(problem: Problem, h: np.ndarray, config: HydroConfig) -> np.ndar
     total outflow sum_j max(-q_ij, 0); on a Dirichlet vertex what arrives from
     active neighbours. Pre-limiter (stepper.discharge). At steady state an active
     vertex passes on its own rain plus its inflow, which is exactly what `a` counts."""
-    q = discharge(problem, h, config)
+    return _flow_from_q(problem, discharge(problem, h, config))
+
+
+def _flow_from_q(problem: Problem, q: np.ndarray) -> np.ndarray:
+    """throughflow given the discharge q already evaluated."""
     n = len(problem.z)
     out = np.bincount(problem.rows, weights=np.maximum(-q, 0.0), minlength=n)
     arrive = np.bincount(problem.rows, weights=np.maximum(q, 0.0), minlength=n)
@@ -180,8 +184,10 @@ def catchments(
     Returns (labels, outlets): labels (N,) in 0..m-1 numbered by descending total
     `area` (ties by outlet index), -1 on sinks; outlets (m,) the sink vertex each
     catchment drains to. On open slopes a vertex's parent is its lowest neighbour,
-    so this is a steepest-descent-like tree; MFD flow near a divide can still cross
-    into the next catchment, so per-catchment sums balance only in aggregate.
+    so this is a steepest-descent-like tree. Water does not respect it: MFD and the
+    sim both spread flow across these divides, all along a river, so measure a
+    catchment by its net flux across its whole boundary (catchment_balance), not
+    by what it delivers to its own outlet.
     """
     root = np.full(len(parent), -1)
     for i in order:  # parents pop first, so root[parent[i]] is already set
@@ -199,16 +205,29 @@ def catchments(
 
 def catchment_balance(
     problem: Problem, q: np.ndarray, labels: np.ndarray, source: np.ndarray, m: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Per catchment c in 0..m-1: (source_in, q_out), the source (rain, m^3/s) over
-    its vertices and the sim's net flux (q from stepper.discharge) from them into
-    Dirichlet vertices. Instantaneous, at the state q was computed from."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per catchment c in 0..m-1, at the state q (stepper.discharge) was computed
+    from: (source_in, net_out, to_ocean), m^3/s.
+
+    source_in: the source (rain) over its vertices.
+    net_out: the sim's net flux out across its whole boundary -- to the ocean and
+        to neighbouring catchments. rain - net_out is the catchment's storage
+        change, so net_out / source_in -> 1 at steady state for any partition:
+        this is the per-catchment steady criterion (DECISIONS #8 candidate 4).
+    to_ocean: the part of net_out going straight to Dirichlet vertices. Not a
+        balance: rivers spread across tree-defined divides (the sim and MFD
+        alike), so on real terrain much of a catchment's water reaches the sea
+        through its neighbours' labels (step-9 QA).
+    """
     act = problem.active_idx
     s_in = np.bincount(labels[act], weights=source[act], minlength=m)
     rows, cols = problem.rows, problem.indices
-    coast = ~problem.dirichlet[rows] & problem.dirichlet[cols]
-    q_out = np.bincount(labels[rows[coast]], weights=-q[coast], minlength=m)
-    return s_in, q_out
+    src = ~problem.dirichlet[rows]
+    cross = src & (labels[rows] != labels[cols])
+    net_out = np.bincount(labels[rows[cross]], weights=-q[cross], minlength=m)
+    coast = src & problem.dirichlet[cols]
+    to_ocean = np.bincount(labels[rows[coast]], weights=-q[coast], minlength=m)
+    return s_in, net_out, to_ocean
 
 
 def sim_region_outflow(problem: Problem, q: np.ndarray, mask: np.ndarray) -> float:
@@ -276,3 +295,48 @@ def build_accumulation(problem: Problem, rain_m_s: float) -> AccumulationState:
         catchments=labels,
         outlets=outlets,
     )
+
+
+@dataclass(frozen=True)
+class FrameComparison:
+    """The sim against accumulation at one depth field (compare_frame).
+
+    flow: (N,) throughflow (m^3/s). q: (nnz,) stepper.discharge.
+    channel, lake: (N,) bool masks -- channel = active, outside closed basins, with
+        drainage area >= the threshold; lake = in a closed basin (state.basins).
+    catch_in, catch_out, catch_ocean: per-catchment rain in, net flux out and flux
+        straight to the ocean (m^3/s): catchment_balance over every catchment
+        (largest first).
+    channel_within: fraction of channel vertices with |flow / a - 1| <= 0.1.
+    """
+
+    flow: np.ndarray
+    q: np.ndarray
+    channel: np.ndarray
+    lake: np.ndarray
+    catch_in: np.ndarray
+    catch_out: np.ndarray
+    catch_ocean: np.ndarray
+    channel_within: float
+
+
+def compare_frame(
+    problem: Problem, config: HydroConfig, state: AccumulationState, h: np.ndarray,
+    channel_area: float,
+) -> FrameComparison:
+    """Everything the comparison script and the viewer overlay show for depth h
+    ((N,), m): one discharge evaluation, then masks and per-catchment sums.
+    channel_area: drainage area (m^2) above which an open-slope vertex counts as
+    channel."""
+    q = discharge(problem, h, config)
+    flow = _flow_from_q(problem, q)
+    lake = state.basins >= 0
+    channel = ~problem.dirichlet & ~lake & (state.area >= channel_area)
+    catch_in, catch_out, catch_ocean = catchment_balance(
+        problem, q, state.catchments, state.source, len(state.outlets)
+    )
+    within = (
+        float(np.mean(np.abs(flow[channel] / state.a[channel] - 1.0) <= 0.1))
+        if channel.any() else float("nan")
+    )
+    return FrameComparison(flow, q, channel, lake, catch_in, catch_out, catch_ocean, within)
