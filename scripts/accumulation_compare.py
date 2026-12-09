@@ -201,6 +201,9 @@ def plot_timeseries(problem, hydro, state, rec, channel_area, path: Path, title:
 
 
 def main() -> None:
+    # Filling lakes carry zero through-flow mid-transient: log10(0) = -inf is meant
+    # (an infinitely large |log ratio|, the lake taking everything), not an error.
+    np.seterr(divide="ignore", invalid="ignore", over="ignore")
     parser = argparse.ArgumentParser(description="Accumulation vs simulated discharge")
     parser.add_argument("run", help="run directory (runs/<key>)")
     parser.add_argument("--frame", type=int, default=None, help="frame (default: last)")
