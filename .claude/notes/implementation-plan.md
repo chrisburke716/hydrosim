@@ -43,6 +43,7 @@ own plan file:
 - Step 6 (recording + scrub viewer): [`step-6-plan.md`](step-6-plan.md)
 - Step 7 (benchmark + numba, K_max sweep, steady-state criteria): [`step-7-plan.md`](step-7-plan.md)
 - Step 8 (real terrain: ridged fBm × dome × envelope): [`step-8-plan.md`](step-8-plan.md)
+- Step 9 (accumulation diagnostic + catchments): [`step-9-plan.md`](step-9-plan.md)
 
 ## Build Step 1: Tier A (mesh) — module-level plan
 
