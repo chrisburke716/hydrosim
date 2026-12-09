@@ -94,6 +94,8 @@ relevant constant, or stale cached arrays get served silently. Recorded runs (`.
 CWD-relative like the caches) key on `_STEPPER_CODE_VERSION` in `hydro/stepper.py` and are
 *resumed and extended* when the key matches — bump it for any change to the Tier D trajectory
 (stepper, conductance, rain, frame diagnostics), or new code silently appends to an old run.
+The prefill (`stepper.initial_h`) uses `depressions.priority_flood`, so a change to the
+flood's fill output (e.g. via `flood_tree`) is a trajectory change and needs the bump too.
 The converse also bites: adding a field to a config dataclass changes every key of that tier
 (step 8's TerrainConfig/HydroConfig fields orphaned every recorded run), so expect to re-run QA
 runs after one. One writer per run (flock in `record.open_run`): don't point a live `view_run.py` at a run
