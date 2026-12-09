@@ -31,7 +31,12 @@ from hydrosim.mesh.state import MeshState
 from hydrosim.mesh.triangulate import to_pyvista
 from hydrosim.record import Recorder, Recording
 from hydrosim.hydro.stepper import Simulation
-from hydrosim.viz.colors import CATCHMENT_COLORS, N_TOP_CATCHMENTS, REMAINDER_COLOR
+from hydrosim.viz.colors import (
+    CATCHMENT_COLORS,
+    N_TOP_CATCHMENTS,
+    REMAINDER_COLOR,
+    SEABED_COLOR,
+)
 
 # Depth -> opacity ramp end points (m): fully transparent at or below H_LO, opaque
 # from H_HI. H_LO = 3 cm (build step 8) hides the mm-scale rain sheet on hillslopes,
@@ -44,9 +49,8 @@ ALPHA_MIN = 0.5
 _WATER_CMAP = colormaps["Blues"]
 # Land colours over [sea_level, max z]: the green -> brown -> white part of
 # matplotlib's "terrain" (its blue/cyan low end read as water near the coast).
-# Sub-sea beds take _SEABED_COLOR: the opaque ocean hides their tops, but the
+# Sub-sea beds take SEABED_COLOR: the opaque ocean hides their tops, but the
 # domain's rim wall shows from the side.
-_SEABED_COLOR = "#2b3a4a"
 TERRAIN_CMAP = ListedColormap(colormaps["terrain"](np.linspace(0.25, 1.0, 256)))
 
 
@@ -139,12 +143,12 @@ def overlay_rgba(
     return (rgba * 255).astype(np.uint8)
 
 
-def catchment_rgba(labels: np.ndarray, below: np.ndarray) -> np.ndarray:
+def catchment_rgba(labels: np.ndarray) -> np.ndarray:
     """uint8 RGBA per vertex: the top catchments in CATCHMENT_COLORS, the rest in
-    REMAINDER_COLOR, `below` (sub-sea beds) in the seabed colour."""
-    palette = np.array([to_rgba(c) for c in (*CATCHMENT_COLORS, REMAINDER_COLOR, _SEABED_COLOR)])
+    REMAINDER_COLOR, the ocean (label -1) in SEABED_COLOR -- the same rule as
+    scripts/accumulation_compare.py's map."""
+    palette = np.array([to_rgba(c) for c in (*CATCHMENT_COLORS, REMAINDER_COLOR, SEABED_COLOR)])
     idx = np.where(labels < 0, N_TOP_CATCHMENTS + 1, np.minimum(labels, N_TOP_CATCHMENTS))
-    idx = np.where(below, N_TOP_CATCHMENTS + 1, idx)
     return (palette[idx] * 255).astype(np.uint8)
 
 
@@ -195,7 +199,7 @@ class Viewer:
         terrain.points[:, 2] = recording.z * exag
         terrain["z (m)"] = recording.z
         self.terrain_actor = self.plotter.add_mesh(
-            terrain, scalars="z (m)", cmap=TERRAIN_CMAP, below_color=_SEABED_COLOR,
+            terrain, scalars="z (m)", cmap=TERRAIN_CMAP, below_color=SEABED_COLOR,
             show_scalar_bar=False,
             clim=[recording.sea_level, max(float(recording.z.max()), recording.sea_level + 1.0)],
         )
@@ -244,7 +248,7 @@ class Viewer:
         # A second terrain surface coloured by catchment, toggled against the
         # elevation-coloured one (cheaper and simpler than swapping scalars).
         catch = terrain.copy()
-        catch["rgba"] = catchment_rgba(an.catchments, self.rec.z < self.rec.sea_level)
+        catch["rgba"] = catchment_rgba(an.catchments)
         self.catch_actor = self.plotter.add_mesh(catch, scalars="rgba", rgba=True)
         self.outlet_actors = []
         for i, v in enumerate(an.outlets[:N_TOP_CATCHMENTS]):

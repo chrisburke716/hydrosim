@@ -40,7 +40,12 @@ from hydrosim.hydro.stepper import Problem
 from hydrosim.mesh.state import build_mesh
 from hydrosim.record import Recording
 from hydrosim.terrain.state import build_terrain
-from hydrosim.viz.colors import CATCHMENT_COLORS, N_TOP_CATCHMENTS, REMAINDER_COLOR
+from hydrosim.viz.colors import (
+    CATCHMENT_COLORS,
+    N_TOP_CATCHMENTS,
+    REMAINDER_COLOR,
+    SEABED_COLOR,
+)
 
 
 def tiers_from_run(rec: Recording):
@@ -163,7 +168,7 @@ def plot_catchments(tri, problem, state, path: Path, title: str) -> None:
     """catchments.png: top catchments in the shared colours, numbered outlets."""
     idx = np.where(state.catchments < 0, N_TOP_CATCHMENTS + 1,
                    np.minimum(state.catchments, N_TOP_CATCHMENTS))
-    cmap = ListedColormap(list(CATCHMENT_COLORS) + [REMAINDER_COLOR, "#1b2a3a"])
+    cmap = ListedColormap(list(CATCHMENT_COLORS) + [REMAINDER_COLOR, SEABED_COLOR])
     fig, ax = plt.subplots(figsize=(10, 10))
     # Flat shading per triangle: the lowest colour index among its vertices (so a
     # triangle touching a top catchment takes its colour over the remainder's).

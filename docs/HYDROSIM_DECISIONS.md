@@ -257,7 +257,13 @@ flood new cells; 1 was never early but hours late. The original candidates:
    check (should close to roundoff).
 3. Discharge-field change: relative change of the per-edge discharge norm over a window.
    Best isolates "rivers settled" from "lakes still leveling" under the K cap.
-4. Per-catchment balance (needs basin labels from the accumulation diagnostic).
+4. Per-catchment balance [built step 9, diagnostic only]: rain in vs the sim's net flux out
+   across the catchment's *whole* boundary (coast and divides). Catchments are the flood
+   tree's ocean roots, and rivers cross those divides (the sim and MFD alike), so "flux to
+   its own outlet" doesn't balance even at steady state; the net boundary flux does, for
+   any partition. On `ridged` seed 0 (prefilled) the big-lake catchment reached 1e-3 at
+   152 h against the global criterion's 120.5 h (still 4e-3 then): candidate 2 can stop
+   with one lake-dominated catchment unsettled. `mass` stays the stop criterion.
 
 Use windows (~1 simulated hour), not single steps. Apply a steady criterion only under
 constant forcing; with time-varying rain just display diagnostics. Closed basins may not
@@ -272,11 +278,25 @@ sea level, giving h = fill − z. Otherwise the start is dry. Prefill is part of
   time constant.
 - Prefill is not an equilibrium shortcut for the rivers: those still spin up from dry.
 
-**Accumulation pipeline [deferred, build step 9]:** parallel diagnostic and optional
-skip-to-equilibrium toggle (off by default). Priority-flood gives a depression-free
-ordering → triangular routing matrix → one sparse triangular solve, O(nnz). Compare
-**discharge** (`Σ_downhill w_ij K_ij Δη`) against accumulation; they should agree in
-channels and diverge sharply in lakes. That divergence is the interesting visualization.
+**Accumulation pipeline [built, build step 9; `diagnostics/accumulation.py`]:** a parallel
+diagnostic. The skip-to-equilibrium toggle stays **[deferred]**.
+- The priority flood from the ocean (pinned at sea level) gives the spill surface, a pop
+  order and a parent tree.
+- Routing is MFD on the spill surface: each vertex splits over its strictly lower
+  neighbours ∝ `w_ij (fill_i − fill_j)`, the solver's two-point flux with K held constant.
+  Flats (filled lakes, ties) send everything to their flood parent, so a lake drains
+  through its spill point.
+- Reverse pop order makes `I − F` triangular: one sparse triangular solve, O(nnz)
+  (0.19 s for the whole build at N ≈ 55k).
+- The comparison quantity is the sim's per-vertex **through-flow** (total outflow,
+  pre-limiter), which at steady state equals what accumulation counts (own rain + inflow).
+- Step-9 QA (`ridged`, 3 seeds, steady): channels agree to ~8% median |log ratio|, the
+  same as on the channel-free cone, so that is the floor set by MFD's slope-proportional
+  split against Manning's `h^{5/3}√S`. Lakes diverge by 3.5–5.6× (median) yet agree
+  across their boundary. Mid-transient, rivers below still-filling basins show the sim
+  carrying less than accumulation.
+- `scripts/accumulation_compare.py` and the viewer's "accumulation" / "catchments"
+  checkboxes show it.
 
 ---
 

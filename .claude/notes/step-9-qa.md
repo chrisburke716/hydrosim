@@ -26,7 +26,7 @@ Branch `step-9-accumulation`. Plan: [`step-9-plan.md`](step-9-plan.md).
 - **Viewer:** "accumulation" and "catchments" checkboxes, and `view_run --overlay/--catchments`.
 - **No trajectory, cache-key or run-key change.**
 
-## Deviation from the plan, for your sign-off: the catchment balance
+## Deviation from the plan (you accepted it): the catchment balance
 
 The plan's per-catchment balance was *rain in vs sim flux to the ocean*. On real terrain that
 doesn't balance even at steady state.
@@ -168,10 +168,14 @@ It raised 8 nits, verified as follows.
 | Missing docstrings on five script functions. | Added. |
 | `view_run` built the analysis unconditionally, so any failure in it would stop a plain replay. | It now catches `ValueError` and runs without the two checkboxes. No change for valid inputs. |
 
-**For your decision:** the viewer and the script colour the catchment map differently.
-- The viewer paints active vertices below sea level (endorheic basin floors) in seabed colour.
-  The script keeps their catchment colour.
-- The ocean colours differ slightly (#2b3a4a vs #1b2a3a).
+**Your decision: one shared catchment-map colour rule.** The viewer and the script used to colour
+the map differently: the viewer painted active vertices below sea level (endorheic basin floors)
+in seabed colour, and the two ocean shades differed. Now both use the rule in `viz/colors.py`:
+- every active vertex takes its catchment's colour, since even an endorheic floor belongs to one
+- only the ocean is `SEABED_COLOR`
+
+**The branch was also rebased onto `main`.** It had been cut from `docs-simulation-scheme`, so
+that docs commit now merges separately.
 
 After the fixes, all 164 tests pass. The viewer screenshot is byte-identical, and the dry-start
 panels were regenerated (the image above is the fixed version).

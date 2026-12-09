@@ -17,10 +17,11 @@ uv run python scripts/terrain_render.py        # Tier B terrain QA render + z-vs
 uv run python scripts/terrain_stats.py         # Tier B stats per seed / --sweep FIELD v1 v2..: closed basins, volume, fill time, coast, anisotropy
 uv run python scripts/partition_render.py      # Tier C partition QA render: ocean/land/endorheic + coupling edges (see --help)
 uv run python scripts/hydro_run.py             # Tier D QA run: Manning K, dry-start rain, stats + depth snapshots/timeseries; records to runs/ (--no-record); --until-steady; --prefill starts closed basins full (see --help)
-uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run (+ --until-steady); --replay, --screenshot PNG; ←/→ step (Shift ×10), Home/End
+uv run python scripts/view_run.py              # live/scrub viewer: same flags as hydro_run (+ --until-steady); --replay, --screenshot PNG; ←/→ step (Shift ×10), Home/End; accumulation/catchments checkboxes (--overlay, --catchments)
 uv run python scripts/benchmark_step.py        # per-substep cost vs N, numpy reference vs numba kernels
 uv run python scripts/kmax_sweep.py            # K_max convergence/cost, per-lake level/tilt; cone_lake default, --generator ridged --prefill for real terrain (--plot PNG)
 uv run python scripts/steady_compare.py runs/<key> ...   # steady-state criteria vs Q_out / depth-field "truth" times per run
+uv run python scripts/accumulation_compare.py runs/<key>  # accumulation vs sim through-flow + catchment map/balance PNGs (--frame, --timeseries)
 ```
 
 All commands assume the repo root as the working directory — see the cache gotcha below.
