@@ -9,9 +9,14 @@ Dragging the slider off the head unpins it. --replay shows the recording without
 simulating (it must already exist); --screenshot renders one frame off-screen.
 --until-steady pauses the live run at the first steady frame (steady.first_steady,
 as hydro_run.py --until-steady); --t-end-hr stays a cap. Keys: see viz/viewer.py.
+The "accumulation" and "catchments" checkboxes (build step 9) compare the frame with
+the accumulation diagnostic (hydrosim.diagnostics.accumulation); --overlay and
+--catchments start with them on (e.g. for --screenshot).
 """
 import argparse
 import dataclasses
+
+import numpy as np
 
 from hydrosim.config import (
     HydroConfig,
@@ -20,15 +25,37 @@ from hydrosim.config import (
     RecordConfig,
     TerrainConfig,
 )
+from hydrosim.diagnostics import accumulation as acc
 from hydrosim.hydro import steady
 from hydrosim.hydro.partition import build_partition
 from hydrosim.hydro.rain import UniformRain, mm_per_hr_to_m_per_s
 from hydrosim.mesh.state import build_mesh
 from hydrosim.record import Recording, open_run, run_key
 from hydrosim.terrain.state import build_terrain
-from hydrosim.viz.viewer import Viewer
+from hydrosim.hydro.stepper import Problem
+from hydrosim.viz.viewer import Analysis, Viewer
 
 CONFIG_CLASSES = (TerrainConfig, PartitionConfig, HydroConfig)
+
+
+def build_analysis(problem: Problem, hydro: HydroConfig, recording: Recording,
+                   channel_area: float) -> Analysis:
+    """The viewer's step-9 data: accumulation built once, and a per-frame callable
+    comparing recorded frame k against it."""
+    state = acc.build_accumulation(problem, mm_per_hr_to_m_per_s(hydro.rain_mm_hr))
+
+    def frame(k: int):
+        h = np.where(problem.dirichlet, problem.sea_level - problem.z, 0.0)
+        h[problem.active_idx] = recording.h[k]
+        cmp = acc.compare_frame(problem, hydro, state, h, channel_area)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = cmp.catch_out / cmp.catch_in
+        return cmp.flow, ratio, cmp.channel_within
+
+    return Analysis(
+        a=state.a, area=state.area, channel_area=channel_area, lake=state.basins >= 0,
+        catchments=state.catchments, outlets=state.outlets, frame=frame,
+    )
 
 
 def main() -> None:
@@ -55,6 +82,10 @@ def main() -> None:
     parser.add_argument("--steady-tol", type=float, default=steady.DEFAULT_TOL)
     parser.add_argument("--screenshot", type=str, default=None, help="PNG path (off-screen)")
     parser.add_argument("--frame", type=int, default=None, help="frame for --screenshot")
+    parser.add_argument("--overlay", action="store_true", help="start with the accumulation overlay on")
+    parser.add_argument("--catchments", action="store_true", help="start with catchment colours on")
+    parser.add_argument("--channel-km2", type=float, default=1.0,
+                        help="drainage area where the accumulation overlay starts to show")
     args = parser.parse_args()
 
     def config_of(cls):
@@ -90,6 +121,11 @@ def main() -> None:
     viewer = Viewer(
         mesh, recording, sim, recorder, t_end=t_end, exag=args.exag,
         off_screen=args.screenshot is not None, stop=stop,
+        analysis=build_analysis(
+            Problem.from_tiers(mesh, terrain, partition), hydro, recording,
+            args.channel_km2 * 1e6,
+        ),
+        overlay=args.overlay, catchments=args.catchments,
     )
     if args.screenshot:
         viewer.screenshot(args.screenshot, args.frame)

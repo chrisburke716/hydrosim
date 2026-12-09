@@ -13,18 +13,25 @@ writing the run can be watched.
 
 Keys: Left/Right step one frame (Shift: 10), Home/End (fn+Left/Right on a Mac
 keyboard) jump to the first/last frame, End re-following the live head. Up/Down stay pyvista's zoom.
+
+Analysis modes (build step 9; given an `Analysis`): an "accumulation" checkbox recolours
+the water by sim through-flow / accumulation, and a "catchments" checkbox recolours
+the terrain by catchment, with numbered outlets and a per-catchment balance readout.
+Checkboxes rather than letter keys: VTK's interactor claims most letters ("a" is actor mode).
 """
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 import pyvista as pv
 from matplotlib import colormaps
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import ListedColormap, to_rgba
 
 from hydrosim.mesh.state import MeshState
 from hydrosim.mesh.triangulate import to_pyvista
 from hydrosim.record import Recorder, Recording
 from hydrosim.hydro.stepper import Simulation
+from hydrosim.viz.colors import CATCHMENT_COLORS, N_TOP_CATCHMENTS, REMAINDER_COLOR
 
 # Depth -> opacity ramp end points (m): fully transparent at or below H_LO, opaque
 # from H_HI. H_LO = 3 cm (build step 8) hides the mm-scale rain sheet on hillslopes,
@@ -80,6 +87,67 @@ def _water_rgba(alpha: np.ndarray, alpha_min: float = ALPHA_MIN) -> np.ndarray:
     return (rgba * 255).astype(np.uint8)
 
 
+# Accumulation overlay: log10(flow / a) is clipped to +-RATIO_SPAN decades on a
+# diverging map (red: the sim carries more than accumulation, blue: less -- water
+# going into storage). A dark-centred map ("berlin"): agreeing channels then read as
+# dark lines on the light terrain, where RdBu's white centre made them vanish.
+# Opacity ramps over log10 drainage area from the channel threshold up to the
+# largest river, so hillslopes vanish and the network shows.
+RATIO_SPAN = 1.0
+_RATIO_CMAP = colormaps["berlin"]
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """Step-9 data for the viewer's analysis modes, built outside viz/ (view_run.py)
+    so no hydrology runs here. All (N,) arrays are full-mesh.
+
+    a: accumulated flow (m^3/s). area: drainage area (m^2).
+    channel_area: drainage area (m^2) where the overlay starts to show.
+    lake: bool, closed-basin vertices (drawn at full overlay opacity).
+    catchments: labels 0..m-1, largest first, -1 on the ocean. outlets: (m,) vertex
+        each catchment drains to.
+    frame: k -> (flow (N,) sim through-flow, ratio (m,) net out / rain in per
+        catchment, channel_within: fraction of channel vertices within 10% of a).
+    """
+
+    a: np.ndarray
+    area: np.ndarray
+    channel_area: float
+    lake: np.ndarray
+    catchments: np.ndarray
+    outlets: np.ndarray
+    frame: Callable[[int], tuple[np.ndarray, np.ndarray, float]]
+
+
+def overlay_rgba(
+    flow: np.ndarray, analysis: Analysis, active: np.ndarray, alpha_min: float = ALPHA_MIN
+) -> np.ndarray:
+    """uint8 RGBA for the accumulation overlay on the vertices in `active` (bool);
+    others get alpha 0 (the caller paints the ocean)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.log10(flow / analysis.a)
+        log_area = np.log10(analysis.area)
+    ratio = np.nan_to_num(ratio, nan=0.0, posinf=RATIO_SPAN, neginf=-RATIO_SPAN)
+    rgba = _RATIO_CMAP(0.5 + 0.5 * np.clip(ratio, -RATIO_SPAN, RATIO_SPAN) / RATIO_SPAN)
+    lo = np.log10(analysis.channel_area)
+    hi = max(float(np.nanmax(log_area[active])), lo + 1e-6) if active.any() else lo + 1.0
+    ramp = np.clip((log_area - lo) / (hi - lo), 0.0, 1.0)
+    alpha = np.where(ramp > 0.0, alpha_min + (1.0 - alpha_min) * ramp, 0.0)
+    alpha = np.where(analysis.lake, 1.0, alpha)
+    rgba[:, 3] = np.where(active, alpha, 0.0)
+    return (rgba * 255).astype(np.uint8)
+
+
+def catchment_rgba(labels: np.ndarray, below: np.ndarray) -> np.ndarray:
+    """uint8 RGBA per vertex: the top catchments in CATCHMENT_COLORS, the rest in
+    REMAINDER_COLOR, `below` (sub-sea beds) in the seabed colour."""
+    palette = np.array([to_rgba(c) for c in (*CATCHMENT_COLORS, REMAINDER_COLOR, _SEABED_COLOR)])
+    idx = np.where(labels < 0, N_TOP_CATCHMENTS + 1, np.minimum(labels, N_TOP_CATCHMENTS))
+    idx = np.where(below, N_TOP_CATCHMENTS + 1, idx)
+    return (palette[idx] * 255).astype(np.uint8)
+
+
 class Viewer:
     """PyVista window: frame slider, live-run controls, hydrograph, frame readout.
 
@@ -92,6 +160,8 @@ class Viewer:
         (e.g. steady.first_steady). Checked after every new frame until it first
         fires; then the run pauses and the frame is reported. Re-ticking "run"
         continues past it.
+    analysis: optional step-9 data enabling the "accumulation" and "catchments"
+        checkboxes; overlay / catchments set their initial state.
     """
 
     def __init__(
@@ -104,6 +174,9 @@ class Viewer:
         exag: float = 10.0,
         off_screen: bool = False,
         stop: Callable[[Recording], int | None] | None = None,
+        analysis: Analysis | None = None,
+        overlay: bool = False,
+        catchments: bool = False,
     ) -> None:
         if (sim is None) != (recorder is None):
             raise ValueError("pass both sim and recorder for a live run, or neither")
@@ -121,7 +194,7 @@ class Viewer:
         terrain = to_pyvista(mesh.points, mesh.delaunay)
         terrain.points[:, 2] = recording.z * exag
         terrain["z (m)"] = recording.z
-        self.plotter.add_mesh(
+        self.terrain_actor = self.plotter.add_mesh(
             terrain, scalars="z (m)", cmap=TERRAIN_CMAP, below_color=_SEABED_COLOR,
             show_scalar_bar=False,
             clim=[recording.sea_level, max(float(recording.z.max()), recording.sea_level + 1.0)],
@@ -145,12 +218,89 @@ class Viewer:
             self._on_follow, value=True, position=(10, 220), size=30
         )
         self.plotter.add_text("follow live", position=(48, 224), font_size=10, name="follow_label")
+        self.analysis, self.overlay, self.show_catchments = analysis, False, False
+        if analysis is not None:
+            self._build_analysis(mesh, terrain, overlay, catchments)
         self.plotter.add_key_event("Left", lambda: self._on_arrow(-1))
         self.plotter.add_key_event("Right", lambda: self._on_arrow(+1))
         self.plotter.add_key_event("Home", lambda: self._goto(0))
         self.plotter.add_key_event("End", self._follow_head)
         self.show_frame(self.k)
         self._check_stop()
+
+    def _build_analysis(self, mesh: MeshState, terrain: pv.PolyData, overlay: bool,
+                        catchments: bool) -> None:
+        """Checkboxes, the catchment-coloured terrain copy and the outlet labels."""
+        an = self.analysis
+        self.overlay, self.show_catchments = overlay, catchments
+        self.overlay_button = self.plotter.add_checkbox_button_widget(
+            self._on_overlay, value=overlay, position=(10, 180), size=30
+        )
+        self.plotter.add_text("accumulation", position=(48, 184), font_size=10, name="acc_label")
+        self.catch_button = self.plotter.add_checkbox_button_widget(
+            self._on_catchments, value=catchments, position=(10, 140), size=30
+        )
+        self.plotter.add_text("catchments", position=(48, 144), font_size=10, name="catch_label")
+        # A second terrain surface coloured by catchment, toggled against the
+        # elevation-coloured one (cheaper and simpler than swapping scalars).
+        catch = terrain.copy()
+        catch["rgba"] = catchment_rgba(an.catchments, self.rec.z < self.rec.sea_level)
+        self.catch_actor = self.plotter.add_mesh(catch, scalars="rgba", rgba=True)
+        self.outlet_actors = []
+        for i, v in enumerate(an.outlets[:N_TOP_CATCHMENTS]):
+            x, y = mesh.points[v]
+            point = np.array([[x, y, (self.rec.sea_level + 50.0) * self.exag]])
+            self.outlet_actors.append(self.plotter.add_point_labels(
+                point, [str(i + 1)], font_size=14, bold=True, shape_color=CATCHMENT_COLORS[i],
+                text_color="white", point_size=1, always_visible=True, name=f"outlet{i}",
+            ))
+        self._apply_catchment_visibility()
+
+    def _apply_catchment_visibility(self) -> None:
+        self.terrain_actor.SetVisibility(not self.show_catchments)
+        self.catch_actor.SetVisibility(self.show_catchments)
+        for actor in self.outlet_actors:
+            actor.SetVisibility(self.show_catchments)
+        if not self.show_catchments:
+            for i in range(N_TOP_CATCHMENTS):
+                self.plotter.remove_actor(f"catch_ratio{i}")
+
+    def _on_overlay(self, state: bool) -> None:
+        self.overlay = state
+        if not state:
+            self.plotter.remove_actor("acc_info")
+        self.show_frame(self.k)
+        self.plotter.render()
+
+    def _on_catchments(self, state: bool) -> None:
+        self.show_catchments = state
+        self._apply_catchment_visibility()
+        self.show_frame(self.k)
+        self.plotter.render()
+
+    def _draw_analysis(self, alpha: np.ndarray) -> None:
+        """Per-frame analysis drawing for frame self.k: overlay colours (over the
+        depth-ramp ocean) and the readouts."""
+        flow, ratio, within = self.analysis.frame(self.k)
+        if self.overlay:
+            active = ~self.rec.dirichlet
+            rgba = overlay_rgba(flow, self.analysis, active)
+            ocean = _water_rgba(alpha, ALPHA_MIN)
+            rgba[~active] = ocean[~active]
+            self.water["rgba"] = rgba
+            self.plotter.add_text(
+                f"accumulation overlay: dark sim = a, red sim > a, blue sim < a "
+                f"(±{RATIO_SPAN:g} decade)\nchannels within 10% of a: {within:.0%}",
+                position=(10, self.plotter.window_size[1] - 105), font_size=10, name="acc_info",
+            )
+        if self.show_catchments:
+            h = self.plotter.window_size[1]
+            for i in range(min(N_TOP_CATCHMENTS, len(ratio))):
+                self.plotter.add_text(
+                    f"catchment {i + 1}: imbalance {abs(1.0 - ratio[i]):.1e}",
+                    position=(10, h - 135 - 18 * i), font_size=9, color=CATCHMENT_COLORS[i],
+                    name=f"catch_ratio{i}",
+                )
 
     # --- drawing ---------------------------------------------------------------
 
@@ -191,6 +341,8 @@ class Viewer:
         )
         self.water.points[:, 2] = (eta + self.offset) * self.exag
         self.water["rgba"] = _water_rgba(alpha, ALPHA_MIN)
+        if self.analysis is not None and (self.overlay or self.show_catchments):
+            self._draw_analysis(alpha)
         self.water.Modified()
 
         s = {name: col[self.k] for name, col in self.rec.scalars.items()}
