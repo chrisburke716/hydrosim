@@ -211,9 +211,12 @@ def catchment_balance(
 
     source_in: the source (rain) over its vertices.
     net_out: the sim's net flux out across its whole boundary -- to the ocean and
-        to neighbouring catchments. rain - net_out is the catchment's storage
-        change, so net_out / source_in -> 1 at steady state for any partition:
-        this is the per-catchment steady criterion (DECISIONS #8 candidate 4).
+        to neighbouring catchments. At steady state rain = net_out for any
+        partition (mass conservation per region), so net_out / source_in -> 1:
+        the per-catchment steady criterion (DECISIONS #8 candidate 4). Away from
+        steady state rain - net_out only approximates the storage change: q is
+        pre-limiter and source is the full rate (no onset ramp), unlike the
+        sim's own cumulative Q_in / Q_out.
     to_ocean: the part of net_out going straight to Dirichlet vertices. Not a
         balance: rivers spread across tree-defined divides (the sim and MFD
         alike), so on real terrain much of a catchment's water reaches the sea

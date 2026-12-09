@@ -118,13 +118,19 @@ def main() -> None:
                 rec.scalars, rec.frame_interval, rain_m_s, args.steady_criterion, args.steady_tol
             )
 
+    # The step-9 analysis is optional: if it can't be built (e.g. a vertex with no
+    # path to the ocean), still show the run, just without its two checkboxes.
+    try:
+        analysis = build_analysis(
+            Problem.from_tiers(mesh, terrain, partition), hydro, recording, args.channel_km2 * 1e6
+        )
+    except ValueError as err:
+        print(f"accumulation analysis unavailable: {err}")
+        analysis = None
     viewer = Viewer(
         mesh, recording, sim, recorder, t_end=t_end, exag=args.exag,
         off_screen=args.screenshot is not None, stop=stop,
-        analysis=build_analysis(
-            Problem.from_tiers(mesh, terrain, partition), hydro, recording,
-            args.channel_km2 * 1e6,
-        ),
+        analysis=analysis,
         overlay=args.overlay, catchments=args.catchments,
     )
     if args.screenshot:

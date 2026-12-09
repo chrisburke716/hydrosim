@@ -19,7 +19,8 @@ def flood_tree(
     fill: (N,) spill surface, the lowest level water at each vertex can drain at.
         fill >= z everywhere; fill > z exactly on closed depressions; +inf where a
         vertex has no path to a seed.
-    order: the reachable vertices in pop order, seeds first. Pop levels never
+    order: the reachable vertices in pop order (by level, so a seed above some
+        non-seed pops after it). Pop levels never
         decrease (a vertex is pushed at max(level, z) >= the level popping it), so
         fill_j < fill_i implies j precedes i, and every parent precedes its child:
         reversed, it is a topological order for any routing on fill (step 9).

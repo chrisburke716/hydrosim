@@ -143,4 +143,35 @@ global ~1 h mass criterion.
 
 ## Code review
 
-_(placeholder, filled in after the independent review)_
+An independent agent ran the built-in `/code-review` skill at high effort on the step-9 diff
+(`de19072...step-9-accumulation`, which excludes the unrelated docs commit). **It found no bugs.**
+
+It confirmed:
+- parents pop before children, and reversed pop order is a valid order for the triangular solve
+- ties are deterministic
+- the routing, the solve and the catchment renumbering are correct
+- the discharge sign convention is applied correctly everywhere
+- no trajectory, cache-key or run-key change
+- PyVista stays within `viz/` and the scripts
+
+It raised 8 nits, verified as follows.
+
+**Fixed (mechanical):**
+
+| finding | fix |
+|---|---|
+| `plot_panels`: zero flow gave log10 = −inf, which `nan_to_num` turned into −1.8e308 and gouraud smeared over neighbouring triangles. This hit dry-start runs: confirmed on the 24 h dry frame. | The log panels blank it. The ratio panel clips it to −1, the extreme "sim < a". |
+| The `flood_tree` docstring said "seeds first", which is false for seeds at different levels. Reproduced. | Docstring corrected. No caller relied on it. |
+| The `catchment_balance` docstring claimed rain − net_out *is* the storage change. It is only exact at steady state: q is before the limiter and the rain excludes the onset ramp. | Docstring corrected. |
+| Two wrong comments in `accumulation_compare.py` (`masked`, and the "first vertex" colour). | Corrected. |
+| The "rest" row printed 0/0 with ≤ 10 catchments. | The row is skipped then. |
+| Missing docstrings on five script functions. | Added. |
+| `view_run` built the analysis unconditionally, so any failure in it would stop a plain replay. | It now catches `ValueError` and runs without the two checkboxes. No change for valid inputs. |
+
+**For your decision:** the viewer and the script colour the catchment map differently.
+- The viewer paints active vertices below sea level (endorheic basin floors) in seabed colour.
+  The script keeps their catchment colour.
+- The ocean colours differ slightly (#2b3a4a vs #1b2a3a).
+
+After the fixes, all 164 tests pass. The viewer screenshot is byte-identical, and the dry-start
+panels were regenerated (the image above is the fixed version).

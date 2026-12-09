@@ -63,6 +63,7 @@ def full_h(problem: Problem, rec: Recording, k: int) -> np.ndarray:
 
 
 def log_ratio_stats(flow, a, mask) -> str:
+    """One table cell: count, median |log10 flow/a| and fraction within 10% on mask."""
     if not mask.any():
         return "n=0"
     lr = np.abs(np.log10(flow[mask] / a[mask]))
@@ -71,6 +72,7 @@ def log_ratio_stats(flow, a, mask) -> str:
 
 
 def print_tables(problem, state, cmp, n_lakes: int) -> None:
+    """Print conservation, channel/lake agreement, the largest lakes and catchments."""
     act = problem.active_idx
     total = state.source[act].sum()
     print(f"conservation: a at ocean / rain on island - 1 = "
@@ -97,8 +99,9 @@ def print_tables(problem, state, cmp, n_lakes: int) -> None:
     rows = [(str(i + 1), area[i], cmp.catch_in[i], cmp.catch_out[i], cmp.catch_ocean[i])
             for i in range(min(N_TOP_CATCHMENTS, len(area)))]
     rest = slice(N_TOP_CATCHMENTS, None)
-    rows.append(("rest", area[rest].sum(), cmp.catch_in[rest].sum(),
-                 cmp.catch_out[rest].sum(), cmp.catch_ocean[rest].sum()))
+    if len(area) > N_TOP_CATCHMENTS:
+        rows.append(("rest", area[rest].sum(), cmp.catch_in[rest].sum(),
+                     cmp.catch_out[rest].sum(), cmp.catch_ocean[rest].sum()))
     for name, ar, cin, cout, cocean in rows:
         print(f"  {name:>4}  {ar / 1e6:10.2f}  {cin:14.3f}  {cout:14.3f}  {cout / cin:6.3f}"
               f"  {cocean / cin:13.3f}")
@@ -106,18 +109,25 @@ def print_tables(problem, state, cmp, n_lakes: int) -> None:
 
 def masked(tri: Triangulation, field: np.ndarray) -> Triangulation:
     """tri with every triangle touching a NaN of `field` masked out (tripcolor
-    would otherwise draw their outlines), NaNs then zeroed for interpolation."""
+    would otherwise draw their outlines). Callers still pass np.nan_to_num(field):
+    the masked triangles' vertex values are ignored but must be finite."""
     t = Triangulation(tri.x, tri.y, tri.triangles)
     t.set_mask(np.isnan(field)[tri.triangles].any(axis=1))
     return t
 
 
 def plot_panels(tri, problem, state, cmp, path: Path, title: str) -> None:
+    """panels.png: log10 a, log10 sim flow, log10 ratio on channels + lakes, scatter."""
     land = ~problem.dirichlet
     with np.errstate(divide="ignore", invalid="ignore"):
         log_a = np.where(land, np.log10(state.a), np.nan)
         log_f = np.where(land, np.log10(cmp.flow), np.nan)
         ratio = np.where(cmp.channel | cmp.lake, np.log10(cmp.flow / state.a), np.nan)
+    # Zero flow (a filling lake, dry start) gives -inf. In the log panels blank it
+    # like the ocean (nan_to_num would turn it into -1.8e308, smeared by gouraud);
+    # in the ratio panel it is the extreme "sim < a" case, so clip it to the scale.
+    log_a, log_f = (np.where(np.isfinite(f), f, np.nan) for f in (log_a, log_f))
+    ratio = np.clip(ratio, -1.0, 1.0)
     fig, axes = plt.subplots(2, 2, figsize=(13, 12))
     lo, hi = np.nanpercentile(log_a, [1, 100])
     for ax, field, name in ((axes[0, 0], log_a, "log10 accumulation a (m³/s)"),
@@ -150,11 +160,13 @@ def plot_panels(tri, problem, state, cmp, path: Path, title: str) -> None:
 
 
 def plot_catchments(tri, problem, state, path: Path, title: str) -> None:
+    """catchments.png: top catchments in the shared colours, numbered outlets."""
     idx = np.where(state.catchments < 0, N_TOP_CATCHMENTS + 1,
                    np.minimum(state.catchments, N_TOP_CATCHMENTS))
     cmap = ListedColormap(list(CATCHMENT_COLORS) + [REMAINDER_COLOR, "#1b2a3a"])
     fig, ax = plt.subplots(figsize=(10, 10))
-    # Flat shading per triangle from its first vertex's colour index.
+    # Flat shading per triangle: the lowest colour index among its vertices (so a
+    # triangle touching a top catchment takes its colour over the remainder's).
     ax.tripcolor(tri, facecolors=idx[tri.triangles].min(axis=1), cmap=cmap,
                  vmin=-0.5, vmax=N_TOP_CATCHMENTS + 1.5)
     with np.errstate(divide="ignore"):
@@ -176,6 +188,7 @@ def plot_catchments(tri, problem, state, path: Path, title: str) -> None:
 
 
 def plot_timeseries(problem, hydro, state, rec, channel_area, path: Path, title: str) -> None:
+    """catchments_t.png: per-catchment imbalance over every frame vs global mass."""
     n_top = min(N_TOP_CATCHMENTS, len(state.outlets))
     ratios = np.full((rec.n_frames, n_top), np.nan)
     for k in range(rec.n_frames):
